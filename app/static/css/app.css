@@ -1132,6 +1132,65 @@ tfoot.rodape-totais td {
   margin-top: 16px;
 }
 
+.importar-loading {
+  margin-top: 16px;
+  border: 1px dashed var(--borda-forte);
+  border-radius: 12px;
+  background: var(--superficie-2);
+  padding: 28px 18px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+
+.importar-loading[hidden] {
+  display: none !important;
+}
+
+.importar-loading-caixa {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+
+.importar-loading-roda {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 3px solid var(--borda);
+  border-top-color: var(--amarelo-400, #e6b84d);
+  animation: importar-girar 0.8s linear infinite;
+}
+
+.importar-loading-texto {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--texto-1);
+}
+
+.importar-loading-tempo {
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--texto-2);
+}
+
+.importar-loading-dica {
+  font-size: 12.5px;
+  color: var(--texto-3);
+  max-width: 280px;
+}
+
+@keyframes importar-girar {
+  to { transform: rotate(360deg); }
+}
+
+.importar-card.importando {
+  opacity: 0.92;
+  pointer-events: none;
+}
+
 .importar-selo--backup {
   color: var(--texto-2);
   background: var(--superficie-3);

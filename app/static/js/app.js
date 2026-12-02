@@ -1226,6 +1226,41 @@
       renderizarLista();
     });
 
+    const painelLoading = $(`#loading-${tipo}`);
+    const tempoLoading = $(`#loading-${tipo}-tempo`);
+    const cartao = zona.closest('.importar-card');
+    let timerImportacao = null;
+
+    function fmtTempoImportacao(segundos) {
+      const m = Math.floor(segundos / 60);
+      const s = segundos % 60;
+      return `${m}:${String(s).padStart(2, '0')}`;
+    }
+
+    function iniciarLoadingImportacao() {
+      if (!painelLoading) return;
+      const inicio = Date.now();
+      painelLoading.hidden = false;
+      if (tempoLoading) tempoLoading.textContent = '0:00';
+      cartao?.classList.add('importando');
+      $(btnProcessarId).disabled = true;
+      $(btnLimparId).disabled = true;
+      clearInterval(timerImportacao);
+      timerImportacao = setInterval(() => {
+        if (tempoLoading) {
+          tempoLoading.textContent = fmtTempoImportacao(Math.floor((Date.now() - inicio) / 1000));
+        }
+      }, 250);
+    }
+
+    function pararLoadingImportacao() {
+      clearInterval(timerImportacao);
+      timerImportacao = null;
+      if (painelLoading) painelLoading.hidden = true;
+      cartao?.classList.remove('importando');
+      renderizarLista();
+    }
+
     $(btnProcessarId).addEventListener('click', async () => {
       if (!estado.usuario) {
         notificar('Faça login para importar arquivos.', 'aviso');
@@ -1237,6 +1272,7 @@
       const corpo = new FormData();
       estado.arquivos[tipo].forEach((arquivo) => corpo.append('arquivos', arquivo));
 
+      iniciarLoadingImportacao();
       try {
         const resultado = await requisitar('/api/importar', { method: 'POST', body: corpo });
         renderizarResultadoImportacao(resultado, resultadoId);
@@ -1258,6 +1294,8 @@
         renderizarLista();
       } catch (erro) {
         notificar(`Falha na importação de ${rotulo.toLowerCase()}: ${erro.message}`, 'erro');
+      } finally {
+        pararLoadingImportacao();
       }
     });
 
@@ -2158,8 +2196,21 @@
   }
 
   $('#btn-rendimentos-reler')?.addEventListener('click', async () => {
-    const dados = await carregarRendimentos();
-    if (dados) notificar('Cálculo atualizado pela linha Invest. Resgate Autom.', 'sucesso');
+    lendoRendimentos = true;
+    try {
+      const dados = await requisitar('/api/rendimentos/reler-uploads', { method: 'POST' });
+      renderizarRendimentos(dados);
+      const lidos = Number(dados?.arquivos_lidos || 0);
+      const total = Number(dados?.arquivos_total || 0);
+      const msg = lidos
+        ? `Relidos ${lidos} de ${total} PDF(s) da pasta uploads — cálculo atualizado.`
+        : 'Cálculo atualizado pela linha Invest. Resgate Autom.';
+      notificar(msg, 'sucesso');
+    } catch (erro) {
+      notificar(`Não foi possível reler os uploads: ${erro.message}`, 'erro');
+    } finally {
+      lendoRendimentos = false;
+    }
   });
 
   /* ==================== Exportação ==================== */

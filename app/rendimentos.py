@@ -139,6 +139,73 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
     }
 
 
+def inferir_data_arquivo(nome: str) -> Optional[date]:
+    """Tenta achar uma data no nome do arquivo (ex.: fundeb 25.10.pdf, 20261025_...)."""
+    base = Path(str(nome or "")).name
+    m = re.search(r"(20\d{2})[._-]?(\d{2})[._-]?(\d{2})", base)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            pass
+    m = re.search(r"(\d{2})[./-](\d{2})[./-](20\d{2})", base)
+    if m:
+        try:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            pass
+    # 25.10 ou 25-10 (assume ano atual do sistema só se mês/dia forem válidos)
+    m = re.search(r"(?<!\d)(\d{1,2})[./-](\d{1,2})(?!\d)", base)
+    if m:
+        hoje = date.today()
+        try:
+            candidata = date(hoje.year, int(m.group(2)), int(m.group(1)))
+            return candidata
+        except ValueError:
+            pass
+    return None
+
+
+def completar_data_snapshot(
+    snapshot: Optional[dict],
+    dias: list[date],
+    *,
+    nome_arquivo: str = "",
+) -> Optional[dict]:
+    """Garante data no snapshot para gravar na aba Rendimentos.
+
+    Mesmo sem movimento de receita no dia, o Invest. Resgate Autom. precisa
+    de uma data: rodapé, único dia do extrato, ou nome do arquivo.
+    """
+    if not snapshot:
+        return None
+
+    data_ref = snapshot.get("data")
+    if isinstance(data_ref, str) and data_ref:
+        try:
+            data_ref = date.fromisoformat(data_ref[:10])
+        except ValueError:
+            data_ref = None
+    elif not isinstance(data_ref, date):
+        data_ref = None
+
+    dias_ok = sorted({d for d in (dias or []) if isinstance(d, date)})
+    if data_ref is None and dias_ok:
+        data_ref = dias_ok[0] if len(dias_ok) == 1 else max(dias_ok)
+    # Extrato de um único dia: amarra o Resgate Autom. a esse dia.
+    if len(dias_ok) == 1:
+        data_ref = dias_ok[0]
+    if data_ref is None and nome_arquivo:
+        data_ref = inferir_data_arquivo(nome_arquivo)
+
+    if data_ref is None:
+        return snapshot
+
+    saida = dict(snapshot)
+    saida["data"] = data_ref
+    return saida
+
+
 def saldo_resgate_automatico(snapshot: dict) -> float:
     """Saldo da linha Invest. Resgate Autom. (fallback: BB RF SD)."""
     if not snapshot:
@@ -852,9 +919,22 @@ def sincronizar_uploads(*, forcar: bool = False, limite: int = 4) -> dict:
             linhas = importers.extract_lines_from_pdf(
                 arquivo.read_bytes(), permitir_ocr=True
             )
-            snapshot = extrair_snapshot_extrato(linhas)
-            if not snapshot or not snapshot.get("data"):
-                motivo = "rodapé de fundos não encontrado"
+            dias = importers.datas_nas_linhas(linhas)
+            snapshot = completar_data_snapshot(
+                extrair_snapshot_extrato(linhas),
+                dias,
+                nome_arquivo=arquivo.name,
+            )
+            saldo_ok = bool(
+                snapshot
+                and snapshot.get("data")
+                and (
+                    float(snapshot.get("invest_resgate_auto") or 0) > 0.009
+                    or snapshot.get("fundos")
+                )
+            )
+            if not saldo_ok:
+                motivo = "Invest. Resgate Autom. / data não encontrados"
                 ignorados.append({"arquivo": arquivo.name, "motivo": motivo})
                 _marcar_arquivo(arquivo, ok=False, motivo=motivo)
                 continue
@@ -991,10 +1071,22 @@ def processar_snapshots(
 ) -> list[dict]:
     """Salva snapshots e lança o rendimento contra o extrato imediatamente anterior."""
     resultados = []
-    ordenados = sorted(
-        [s for s in snapshots if s and s.get("data")],
-        key=lambda s: s["data"],
-    )
+    validos = []
+    for s in snapshots or []:
+        if not s:
+            continue
+        # Garante data mesmo se o import antigo mandou rodapé sem dia.
+        data_s = s.get("data")
+        if not data_s:
+            continue
+        if isinstance(data_s, str):
+            try:
+                s = dict(s)
+                s["data"] = date.fromisoformat(data_s[:10])
+            except ValueError:
+                continue
+        validos.append(s)
+    ordenados = sorted(validos, key=lambda s: s["data"])
     vistos: set[date] = set()
     for snap in ordenados:
         dia = snap["data"]

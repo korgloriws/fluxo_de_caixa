@@ -1203,56 +1203,64 @@ def _importar_pdf(nome: str, conteudo: bytes, liberados: list[str], usuario: dic
     atualizados: list[date] = []
     ignorados: list[dict] = []
 
-    if dias:
-        for dia in dias:
-            if not can_edit_day(dia, liberados, autenticado=True):
-                motivo = "mês histórico bloqueado" if is_past_month(dia) else "sem permissão"
-                ignorados.append({"data": dia.isoformat(), "motivo": motivo})
-                continue
-            receitas = importers.receita_do_extrato(dia, conteudo, lines=linhas)
-            if not any(r["realizada"] for r in receitas):
-                continue
-            origem = f"pdf-auto:{login}:{nome}"
-            antes = repository.fetch_day(dia, "receita")
-            receitas = rendimentos.preservar_rendimentos(antes, receitas)
-            repository.replace_day(dia, "receita", receitas, source=origem)
-            historico.registrar(
-                acao="importar",
-                data_ref=dia,
-                tipo="receita",
-                usuario=usuario,
-                origem=origem,
-                antes=antes,
-                depois=receitas,
-            )
-            gravados += 1
-            atualizados.append(dia)
+    for dia in dias:
+        if not can_edit_day(dia, liberados, autenticado=True):
+            motivo = "mês histórico bloqueado" if is_past_month(dia) else "sem permissão"
+            ignorados.append({"data": dia.isoformat(), "motivo": motivo})
+            continue
+        receitas = importers.receita_do_extrato(dia, conteudo, lines=linhas)
+        # Sem imposto no dia: não grava receita, mas o rodapé de fundos ainda vale.
+        if not any(r["realizada"] for r in receitas):
+            continue
+        origem = f"pdf-auto:{login}:{nome}"
+        antes = repository.fetch_day(dia, "receita")
+        receitas = rendimentos.preservar_rendimentos(antes, receitas)
+        repository.replace_day(dia, "receita", receitas, source=origem)
+        historico.registrar(
+            acao="importar",
+            data_ref=dia,
+            tipo="receita",
+            usuario=usuario,
+            origem=origem,
+            antes=antes,
+            depois=receitas,
+        )
+        gravados += 1
+        atualizados.append(dia)
 
-        snapshot = rendimentos.extrair_snapshot_extrato(linhas)
-        if gravados == 0 and not ignorados and not snapshot:
-            raise importers.ImportError_(
-                "O extrato foi lido, mas nenhum crédito de receita (ICMS, FPM, IPI-EXP, "
-                "IPVA, ITCMD, ITR) nem saldo de fundos foi encontrado. "
-                "Nenhum dado foi alterado."
-            )
+    # Sempre tenta o Invest. Resgate Autom. — inclusive em dia sem movimento de receita.
+    snapshot = rendimentos.completar_data_snapshot(
+        rendimentos.extrair_snapshot_extrato(linhas),
+        dias,
+        nome_arquivo=nome,
+    )
+    saldo_ok = bool(
+        snapshot
+        and snapshot.get("data")
+        and (
+            float(snapshot.get("invest_resgate_auto") or 0) > 0.009
+            or snapshot.get("fundos")
+        )
+    )
 
+    if gravados or saldo_ok or ignorados:
         return {
             "resumo": {
                 "tipo": "extrato bancário",
                 "dias_gravados": gravados,
                 "dias_detectados": len(dias),
-                "saldo_fundos": bool(snapshot),
+                "saldo_fundos": saldo_ok,
             },
             "dias": atualizados,
             "ignorados": ignorados,
-            "snapshot": snapshot,
+            "snapshot": snapshot if saldo_ok else None,
         }
 
     registros = importers.parse_pdf_tabular(conteudo)
     if not registros:
         raise importers.ImportError_(
-            "Não foi possível ler lançamentos neste PDF. "
-            "Envie o extrato de conta corrente baixado pelo portal do BB. "
+            "O extrato foi lido, mas não há crédito de receita nem a linha "
+            "Invest. Resgate Autom. com data. "
             "Nenhum dado foi alterado."
         )
     return _gravar_registros(nome, registros, liberados, usuario=usuario, origem=f"pdf-tabela:{login}")

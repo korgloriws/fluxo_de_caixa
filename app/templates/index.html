@@ -630,6 +630,14 @@
               Processar receita
             </button>
           </div>
+          <div class="importar-loading" id="loading-receita" hidden>
+            <div class="importar-loading-caixa">
+              <div class="importar-loading-roda" aria-hidden="true"></div>
+              <div class="importar-loading-texto">Importando receita…</div>
+              <div class="importar-loading-tempo" id="loading-receita-tempo">0:00</div>
+              <div class="importar-loading-dica">PDF com OCR pode demorar alguns segundos</div>
+            </div>
+          </div>
           <div id="resultado-importacao-receita" class="resultado-importacao"></div>
         </div>
       </div>
@@ -665,6 +673,14 @@
             <button class="btn btn-primario" id="btn-processar-despesa" type="button" disabled>
               Processar despesa
             </button>
+          </div>
+          <div class="importar-loading" id="loading-despesa" hidden>
+            <div class="importar-loading-caixa">
+              <div class="importar-loading-roda" aria-hidden="true"></div>
+              <div class="importar-loading-texto">Importando despesa…</div>
+              <div class="importar-loading-tempo" id="loading-despesa-tempo">0:00</div>
+              <div class="importar-loading-dica">Aguarde o processamento do CSV</div>
+            </div>
           </div>
           <div id="resultado-importacao-despesa" class="resultado-importacao"></div>
         </div>
@@ -942,5 +958,5 @@
 </script>
 <script src="{{ root_path }}/static/js/auth-ui.js?v=5"></script>
 <script src="{{ root_path }}/static/js/graficos.js"></script>
-<script src="{{ root_path }}/static/js/app.js?v=34"></script>
+<script src="{{ root_path }}/static/js/app.js?v=36"></script>
 {% endblock %}
