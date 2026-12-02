@@ -559,9 +559,9 @@
         <div>
           <div class="cartao-titulo">Rendimentos dos fundos</div>
           <div class="cartao-subtitulo">
-            Conferência por fundo: saldo aplicado, variação e taxa % ao dia.
-            Se a taxa bruta passar de ~0,15%/dia, o excesso é tratado como aplicação/resgate (não overnight).
-            Taxa de referência: BB RF CP (ou 0,05%/dia).
+            Compara a linha <strong>Invest. Resgate Autom.</strong> entre dois extratos.
+            Se aumentou → rendimento. Se diminuiu → saldo usado para pagamento/dívida
+            (não é rendimento negativo).
           </div>
         </div>
         <button class="btn btn-pequeno btn-primario" type="button" id="btn-rendimentos-reler">
@@ -578,13 +578,12 @@
                 <th>Até</th>
                 <th>Desde</th>
                 <th class="alinhado-direita">Dias</th>
-                <th class="alinhado-direita">Fundos ant.</th>
-                <th class="alinhado-direita">Fundos fin.</th>
-                <th class="alinhado-direita">Var. bruta</th>
-                <th class="alinhado-direita">Taxa bruta/dia</th>
+                <th class="alinhado-direita">Resgate Autom. ant.</th>
+                <th class="alinhado-direita">Resgate Autom. atual</th>
+                <th class="alinhado-direita">Variação</th>
                 <th class="alinhado-direita">Rendimento</th>
-                <th class="alinhado-direita">Taxa rend./dia</th>
-                <th>Fundos / situação</th>
+                <th class="alinhado-direita">Média / dia</th>
+                <th>Situação</th>
               </tr>
             </thead>
             <tbody id="corpo-rendimentos"></tbody>
@@ -943,5 +942,5 @@
 </script>
 <script src="{{ root_path }}/static/js/auth-ui.js?v=5"></script>
 <script src="{{ root_path }}/static/js/graficos.js"></script>
-<script src="{{ root_path }}/static/js/app.js?v=33"></script>
+<script src="{{ root_path }}/static/js/app.js?v=34"></script>
 {% endblock %}

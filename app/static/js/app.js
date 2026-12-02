@@ -2059,7 +2059,7 @@
     const linhas = dados.linhas || [];
     const diasLivro = dados.dias_livro || linhas.length;
     $('#rendimentos-status').textContent =
-      'Por fundo: saldo, variação e taxa/dia. Rendimento = overnight estimado (taxa absurda vira aplicação/resgate).';
+      'Linha Invest. Resgate Autom.: aumento = rendimento; diminuição = pagamento/dívida (não é rendimento negativo).';
 
     const kpiQtd = (rotulo, numero, classe, rodape) => `
       <div class="kpi ${classe}">
@@ -2068,24 +2068,24 @@
         <div class="kpi-rodape">${rodape}</div>
       </div>`;
     $('#kpis-rendimentos').innerHTML = [
-      kpiQtd('Extratos', dados.extratos || diasLivro, 'kpi--saldo', 'com fundos gravados'),
+      kpiQtd('Extratos', dados.extratos || diasLivro, 'kpi--saldo', 'com Resgate Autom.'),
       kpiQtd('Intervalos conferidos', dados.dias_conferidos || 0, 'kpi--receita', 'com extrato anterior'),
       cartaoKpi({
-        rotulo: 'Rendimento estimado',
+        rotulo: 'Rendimento (só altas)',
         valor: dados.rendimento_total || 0,
         classe: 'kpi--roxo',
         icone: ICONE_KPI.balanca,
         corValor: (dados.rendimento_total || 0) >= 0 ? 'var(--verde)' : 'var(--vermelho)',
-        rodape: 'overnight (sem aplicação/resgate)',
+        rodape: 'quedas não entram na soma',
       }),
     ].join('');
 
     const corpo = $('#corpo-rendimentos');
     if (!linhas.length) {
-      corpo.innerHTML = `<tr><td colspan="10">
+      corpo.innerHTML = `<tr><td colspan="9">
         <div class="vazio">
-          <strong>Nenhum saldo de fundos gravado ainda</strong>
-          <p>Importe os PDFs de extrato (com rodapé de fundos). O rendimento só aparece entre dois extratos.</p>
+          <strong>Nenhum Invest. Resgate Autom. gravado ainda</strong>
+          <p>Importe os PDFs de extrato com a linha Invest. Resgate Autom. O rendimento só aparece entre dois extratos.</p>
         </div></td></tr>`;
       return;
     }
@@ -2095,55 +2095,47 @@
       temNumero(valor)
         ? `<td class="alinhado-direita num">${fmtMoeda(valor)}</td>`
         : '<td class="alinhado-direita" style="color:var(--texto-3)">—</td>';
-    const celulaPct = (valor, alerta) => {
-      if (!temNumero(valor)) {
-        return '<td class="alinhado-direita" style="color:var(--texto-3)">—</td>';
-      }
-      const cor = alerta ? 'var(--vermelho)' : 'inherit';
-      return `<td class="alinhado-direita num" style="color:${cor}">${Number(valor).toFixed(4).replace('.', ',')}%</td>`;
-    };
 
     corpo.innerHTML = linhas.map((linha) => {
       const conferido = !!linha.conferido;
-      const fundos = (linha.por_fundo || []).map((f) => {
-        const taxa = temNumero(f.taxa_dia)
-          ? `${Number(f.taxa_dia).toFixed(4).replace('.', ',')}%/d`
-          : '—';
-        const marca = f.alerta ? ' ⚠' : '';
-        return `<div style="font-size:11px;margin-top:2px${f.alerta ? ';color:var(--vermelho)' : ''}">
-          <strong>${escapar(f.fundo)}</strong>${marca}:
-          ${fmtMoeda(f.anterior)} → ${fmtMoeda(f.atual)}
-          (Δ ${fmtMoeda(f.variacao)} · ${taxa}
-          · rend ${fmtMoeda(f.rendimento)}
-          ${Math.abs(f.aplicacao || 0) > 0.009 ? ` · aplic ${fmtMoeda(f.aplicacao)}` : ''})
-        </div>`;
-      }).join('');
+      const pagamento = !!linha.usado_pagamento;
       const avisos = [];
       if (linha.motivo) avisos.push(linha.motivo);
-      const etiqueta = conferido
-        ? (linha.alerta_taxa
-          ? '<span class="etiqueta etiqueta--neutra">Revisar taxa</span>'
-          : '<span class="etiqueta etiqueta--receita">Conferido</span>')
-        : '<span class="etiqueta etiqueta--neutra">Início</span>';
+      let etiqueta;
+      if (!conferido) {
+        etiqueta = '<span class="etiqueta etiqueta--neutra">Início</span>';
+      } else if (pagamento) {
+        etiqueta = '<span class="etiqueta etiqueta--neutra">Pagamento / resgate</span>';
+      } else {
+        etiqueta = '<span class="etiqueta etiqueta--receita">Rendimento</span>';
+      }
       const situacao = `${etiqueta}
-        ${fundos}
         ${avisos.length ? `<div style="font-size:11px;color:var(--texto-3);margin-top:4px">${escapar(avisos.join(' '))}</div>` : ''}`;
-      const rendimento = conferido
-        ? `<strong class="${linha.rendimento_total >= 0 ? 'positivo' : 'negativo'}">${fmtMoeda(linha.rendimento_total)}</strong>`
+      let rendimento = '<span style="color:var(--texto-3)">—</span>';
+      if (conferido && pagamento) {
+        rendimento = `<span style="color:var(--texto-3)">—</span>
+          <div style="font-size:11px;color:var(--texto-3);margin-top:2px">não é negativo</div>`;
+      } else if (conferido && temNumero(linha.rendimento_total)) {
+        rendimento = `<strong class="${linha.rendimento_total >= 0 ? 'positivo' : 'negativo'}">${fmtMoeda(linha.rendimento_total)}</strong>`;
+      }
+      const diario = conferido && temNumero(linha.rendimento_diario)
+        ? `<strong class="${linha.rendimento_diario >= 0 ? 'positivo' : 'negativo'}">${fmtMoeda(linha.rendimento_diario)}</strong>`
         : '<span style="color:var(--texto-3)">—</span>';
       const dias = conferido && linha.intervalo_dias
         ? `<td class="alinhado-direita num">${linha.intervalo_dias}</td>`
         : '<td class="alinhado-direita" style="color:var(--texto-3)">—</td>';
+      const variacao = pagamento
+        ? `<td class="alinhado-direita num" style="color:var(--texto-3)">${fmtMoeda(linha.variacao_fundos)} <span style="font-size:11px">(pagamento)</span></td>`
+        : celula(linha.variacao_fundos);
       return `<tr>
         <td class="num">${fmtData(linha.data)}</td>
         <td>${linha.data_anterior ? fmtData(linha.data_anterior) : '—'}</td>
         ${dias}
         ${celula(linha.saldo_anterior)}
         ${celula(linha.saldo_final)}
-        ${celula(linha.variacao_fundos)}
-        ${celulaPct(linha.taxa_dia, !!linha.alerta_taxa)}
+        ${variacao}
         <td class="alinhado-direita num">${rendimento}</td>
-        ${celulaPct(linha.taxa_dia_rendimento, false)}
+        <td class="alinhado-direita num">${diario}</td>
         <td>${situacao}</td>
       </tr>`;
     }).join('');
@@ -2167,7 +2159,7 @@
 
   $('#btn-rendimentos-reler')?.addEventListener('click', async () => {
     const dados = await carregarRendimentos();
-    if (dados) notificar('Cálculo atualizado pela variação dos fundos.', 'sucesso');
+    if (dados) notificar('Cálculo atualizado pela linha Invest. Resgate Autom.', 'sucesso');
   });
 
   /* ==================== Exportação ==================== */
