@@ -139,28 +139,40 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
     }
 
 
-def inferir_data_arquivo(nome: str) -> Optional[date]:
-    """Tenta achar uma data no nome do arquivo (ex.: fundeb 25.10.pdf, 20261025_...)."""
+def inferir_data_arquivo(
+    nome: str,
+    *,
+    ano_ref: Optional[int] = None,
+) -> Optional[date]:
+    """Tenta achar a data do extrato no nome do arquivo.
+
+    Exemplos: fundeb - 25.11.pdf, fundeb 25.10.pdf, 20261025_....
+    Ignora o prefixo de upload YYYYMMDD_HHMMSS_ (senão todos viram o dia do upload).
+    """
     base = Path(str(nome or "")).name
-    m = re.search(r"(20\d{2})[._-]?(\d{2})[._-]?(\d{2})", base)
-    if m:
-        try:
-            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        except ValueError:
-            pass
-    m = re.search(r"(\d{2})[./-](\d{2})[./-](20\d{2})", base)
+    # 20261202_101559_fundeb - 25.11.pdf → fundeb - 25.11.pdf
+    sem_prefixo = re.sub(r"^\d{8}_\d{6}_", "", base)
+    ano = int(ano_ref or date.today().year)
+
+    m = re.search(r"(\d{2})[./-](\d{2})[./-](20\d{2})", sem_prefixo)
     if m:
         try:
             return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
         except ValueError:
             pass
-    # 25.10 ou 25-10 (assume ano atual do sistema só se mês/dia forem válidos)
-    m = re.search(r"(?<!\d)(\d{1,2})[./-](\d{1,2})(?!\d)", base)
+
+    # Preferir dia.mês do nome humano (25.11) antes de qualquer YYYYMMDD.
+    m = re.search(r"(?<!\d)(\d{1,2})[./-](\d{1,2})(?!\d)", sem_prefixo)
     if m:
-        hoje = date.today()
         try:
-            candidata = date(hoje.year, int(m.group(2)), int(m.group(1)))
-            return candidata
+            return date(ano, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            pass
+
+    m = re.search(r"(20\d{2})[._-]?(\d{2})[._-]?(\d{2})", sem_prefixo)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             pass
     return None
@@ -174,8 +186,9 @@ def completar_data_snapshot(
 ) -> Optional[dict]:
     """Garante data no snapshot para gravar na aba Rendimentos.
 
-    Mesmo sem movimento de receita no dia, o Invest. Resgate Autom. precisa
-    de uma data: rodapé, único dia do extrato, ou nome do arquivo.
+    Prioridade: data do rodapé → data no nome do arquivo → datas de movimento.
+    Em dia sem lançamento o PDF costuma só trazer data do dia anterior nas
+    linhas; o nome (ex.: fundeb - 25.11.pdf) é a âncora correta.
     """
     if not snapshot:
         return None
@@ -190,13 +203,13 @@ def completar_data_snapshot(
         data_ref = None
 
     dias_ok = sorted({d for d in (dias or []) if isinstance(d, date)})
-    if data_ref is None and dias_ok:
+    ano_ref = dias_ok[-1].year if dias_ok else None
+    data_nome = inferir_data_arquivo(nome_arquivo, ano_ref=ano_ref) if nome_arquivo else None
+
+    if data_ref is None and data_nome is not None:
+        data_ref = data_nome
+    elif data_ref is None and dias_ok:
         data_ref = dias_ok[0] if len(dias_ok) == 1 else max(dias_ok)
-    # Extrato de um único dia: amarra o Resgate Autom. a esse dia.
-    if len(dias_ok) == 1:
-        data_ref = dias_ok[0]
-    if data_ref is None and nome_arquivo:
-        data_ref = inferir_data_arquivo(nome_arquivo)
 
     if data_ref is None:
         return snapshot
