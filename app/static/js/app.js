@@ -2096,8 +2096,10 @@
   function renderizarRendimentos(dados) {
     const linhas = dados.linhas || [];
     const diasLivro = dados.dias_livro || linhas.length;
+    const pendentes = Number(dados.intervalos_pendentes || dados.pendentes || 0);
     $('#rendimentos-status').textContent =
-      'Linha Invest. Resgate Autom.: aumento = rendimento; diminuição = pagamento/dívida (não é rendimento negativo).';
+      'Fórmula: rendimento = consolidado final − anterior − receitas + despesas (CC + SD + CP). ' +
+      'Pendências = CSV ainda não refletido no extrato da emissão.';
 
     const kpiQtd = (rotulo, numero, classe, rodape) => `
       <div class="kpi ${classe}">
@@ -2106,24 +2108,25 @@
         <div class="kpi-rodape">${rodape}</div>
       </div>`;
     $('#kpis-rendimentos').innerHTML = [
-      kpiQtd('Extratos', dados.extratos || diasLivro, 'kpi--saldo', 'com Resgate Autom.'),
+      kpiQtd('Extratos', dados.extratos || diasLivro, 'kpi--saldo', 'saldo consolidado'),
       kpiQtd('Intervalos conferidos', dados.dias_conferidos || 0, 'kpi--receita', 'com extrato anterior'),
+      kpiQtd('Pendentes', pendentes, 'kpi--despesa', 'aguardam conciliação'),
       cartaoKpi({
-        rotulo: 'Rendimento (só altas)',
+        rotulo: 'Rendimento aceito',
         valor: dados.rendimento_total || 0,
         classe: 'kpi--roxo',
         icone: ICONE_KPI.balanca,
         corValor: (dados.rendimento_total || 0) >= 0 ? 'var(--verde)' : 'var(--vermelho)',
-        rodape: 'quedas não entram na soma',
+        rodape: 'só intervalos limpos',
       }),
     ].join('');
 
     const corpo = $('#corpo-rendimentos');
     if (!linhas.length) {
-      corpo.innerHTML = `<tr><td colspan="9">
+      corpo.innerHTML = `<tr><td colspan="10">
         <div class="vazio">
-          <strong>Nenhum Invest. Resgate Autom. gravado ainda</strong>
-          <p>Importe os PDFs de extrato com a linha Invest. Resgate Autom. O rendimento só aparece entre dois extratos.</p>
+          <strong>Nenhum extrato consolidado gravado ainda</strong>
+          <p>Importe os PDFs com CC, BB RF SD e BB RF CP. O rendimento aparece entre dois extratos.</p>
         </div></td></tr>`;
       return;
     }
@@ -2136,42 +2139,40 @@
 
     corpo.innerHTML = linhas.map((linha) => {
       const conferido = !!linha.conferido;
-      const pagamento = !!linha.usado_pagamento;
+      const pendente = !!linha.pendente || linha.situacao_rendimento === 'pendente';
       const avisos = [];
       if (linha.motivo) avisos.push(linha.motivo);
       let etiqueta;
       if (!conferido) {
         etiqueta = '<span class="etiqueta etiqueta--neutra">Início</span>';
-      } else if (pagamento) {
-        etiqueta = '<span class="etiqueta etiqueta--neutra">Pagamento / resgate</span>';
+      } else if (pendente) {
+        etiqueta = '<span class="etiqueta etiqueta--despesa">Pendente</span>';
       } else {
         etiqueta = '<span class="etiqueta etiqueta--receita">Rendimento</span>';
       }
       const situacao = `${etiqueta}
         ${avisos.length ? `<div style="font-size:11px;color:var(--texto-3);margin-top:4px">${escapar(avisos.join(' '))}</div>` : ''}`;
       let rendimento = '<span style="color:var(--texto-3)">—</span>';
-      if (conferido && pagamento) {
-        rendimento = `<span style="color:var(--texto-3)">—</span>
-          <div style="font-size:11px;color:var(--texto-3);margin-top:2px">não é negativo</div>`;
+      if (conferido && pendente && temNumero(linha.residuo)) {
+        rendimento = `<span style="color:var(--texto-3)">${fmtMoeda(linha.residuo)}</span>
+          <div style="font-size:11px;color:var(--texto-3);margin-top:2px">resíduo (não lançado)</div>`;
       } else if (conferido && temNumero(linha.rendimento_total)) {
         rendimento = `<strong class="${linha.rendimento_total >= 0 ? 'positivo' : 'negativo'}">${fmtMoeda(linha.rendimento_total)}</strong>`;
       }
-      const diario = conferido && temNumero(linha.rendimento_diario)
+      const diario = conferido && !pendente && temNumero(linha.rendimento_diario)
         ? `<strong class="${linha.rendimento_diario >= 0 ? 'positivo' : 'negativo'}">${fmtMoeda(linha.rendimento_diario)}</strong>`
         : '<span style="color:var(--texto-3)">—</span>';
       const dias = conferido && linha.intervalo_dias
         ? `<td class="alinhado-direita num">${linha.intervalo_dias}</td>`
         : '<td class="alinhado-direita" style="color:var(--texto-3)">—</td>';
-      const variacao = pagamento
-        ? `<td class="alinhado-direita num" style="color:var(--texto-3)">${fmtMoeda(linha.variacao_fundos)} <span style="font-size:11px">(pagamento)</span></td>`
-        : celula(linha.variacao_fundos);
       return `<tr>
         <td class="num">${fmtData(linha.data)}</td>
         <td>${linha.data_anterior ? fmtData(linha.data_anterior) : '—'}</td>
         ${dias}
         ${celula(linha.saldo_anterior)}
         ${celula(linha.saldo_final)}
-        ${variacao}
+        ${celula(linha.creditos)}
+        ${celula(linha.despesas)}
         <td class="alinhado-direita num">${rendimento}</td>
         <td class="alinhado-direita num">${diario}</td>
         <td>${situacao}</td>
@@ -2203,8 +2204,8 @@
       const lidos = Number(dados?.arquivos_lidos || 0);
       const total = Number(dados?.arquivos_total || 0);
       const msg = lidos
-        ? `Relidos ${lidos} de ${total} PDF(s) da pasta uploads — cálculo atualizado.`
-        : 'Cálculo atualizado pela linha Invest. Resgate Autom.';
+        ? `Relidos ${lidos} de ${total} PDF(s) da pasta uploads — cálculo consolidado atualizado.`
+        : 'Cálculo atualizado pelo saldo consolidado (CC + SD + CP).';
       notificar(msg, 'sucesso');
     } catch (erro) {
       notificar(`Não foi possível reler os uploads: ${erro.message}`, 'erro');

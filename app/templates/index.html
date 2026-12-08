@@ -559,9 +559,9 @@
         <div>
           <div class="cartao-titulo">Rendimentos dos fundos</div>
           <div class="cartao-subtitulo">
-            Compara a linha <strong>Invest. Resgate Autom.</strong> entre dois extratos.
-            Se aumentou → rendimento. Se diminuiu → saldo usado para pagamento/dívida
-            (não é rendimento negativo).
+            Saldo consolidado <strong>CC + SD + CP</strong>:
+            rendimento = saldo final − anterior − receitas + despesas.
+            Intervalos com CSV ainda não debitado no extrato ficam pendentes.
           </div>
         </div>
         <button class="btn btn-pequeno btn-primario" type="button" id="btn-rendimentos-reler">
@@ -578,10 +578,11 @@
                 <th>Até</th>
                 <th>Desde</th>
                 <th class="alinhado-direita">Dias</th>
-                <th class="alinhado-direita">Resgate Autom. ant.</th>
-                <th class="alinhado-direita">Resgate Autom. atual</th>
-                <th class="alinhado-direita">Variação</th>
-                <th class="alinhado-direita">Rendimento</th>
+                <th class="alinhado-direita">Consolidado ant.</th>
+                <th class="alinhado-direita">Consolidado atual</th>
+                <th class="alinhado-direita">Receitas</th>
+                <th class="alinhado-direita">Despesas</th>
+                <th class="alinhado-direita">Resíduo / rendimento</th>
                 <th class="alinhado-direita">Média / dia</th>
                 <th>Situação</th>
               </tr>
@@ -958,5 +959,5 @@
 </script>
 <script src="{{ root_path }}/static/js/auth-ui.js?v=5"></script>
 <script src="{{ root_path }}/static/js/graficos.js"></script>
-<script src="{{ root_path }}/static/js/app.js?v=36"></script>
+<script src="{{ root_path }}/static/js/app.js?v=37"></script>
 {% endblock %}

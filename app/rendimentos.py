@@ -1,12 +1,15 @@
-"""Rendimento do FUNDEB pela linha Invest. Resgate Automático.
+"""Rendimento do FUNDEB por saldo consolidado (plano FUNDEB_Conciliacao).
 
-Compara o saldo de Invest. Resgate Autom. entre dois extratos:
+Fórmula entre dois extratos consecutivos:
 
-  - se aumentou → a variação entra como rendimento do intervalo;
-  - se diminuiu → não é rendimento negativo: o saldo foi usado para
-    pagamento/dívida (resgate). A aba mostra a queda com esse aviso.
+  RF = SF − SI − R + D
 
-Precisa de dois dias com extrato gravado (anterior e atual).
+em que SF/SI = conta corrente + BB RF SD + BB RF CP (sem duplicar
+Invest. Resgate Autom. nem o saldo informado do BB), R = receitas
+externas do intervalo e D = despesas efetivamente refletidas no saldo.
+
+Quando o CSV do dia ainda não aparece no extrato (emissão matinal),
+o intervalo fica PENDENTE e a despesa é carregada para o próximo.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ TAXA_MAX_DIA = 0.0015
 TAXA_REF_DIA_PADRAO = 0.0005
 
 RE_SALDO_FECHAMENTO = re.compile(
-    r"^(\d{2}/\d{2}/\d{4}).*00000999.*S\s*A\s*L\s*D\s*O.*?([\d.]+,\d{2})",
+    r"^(\d{2}/\d{2}/\d{4}).*00000999.*S\s*A\s*L\s*D\s*O.*?([\d.]+,\d{2})\s*([CD])?",
     re.IGNORECASE,
 )
 RE_INVEST_AUTO = re.compile(
@@ -74,6 +77,7 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
 
     data_ref: Optional[date] = None
     saldo_cc = None
+    cc_lido = False
     invest_auto = None
     saldo_total = None
     fundos: dict[str, float] = {}
@@ -88,6 +92,10 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
         if fecha:
             data_ref = _parse_data_br(fecha.group(1))
             saldo_cc = parse_number(fecha.group(2))
+            # No extrato BB, "D" = saldo devedor (negativo).
+            if (fecha.group(3) or "").upper() == "D":
+                saldo_cc = -abs(float(saldo_cc or 0.0))
+            cc_lido = True
             lendo_fundos = False
             continue
 
@@ -127,8 +135,27 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
     if data_ref is None and invest_auto is None and not fundos:
         return None
 
+    fundos_norm = {
+        normalizar_nome_fundo(nome): float(valor or 0.0)
+        for nome, valor in fundos.items()
+    }
+    aplicado = round(
+        float(fundos_norm.get(FUNDO_SD) or 0.0)
+        + float(fundos_norm.get(FUNDO_CP) or 0.0),
+        2,
+    )
+    if aplicado <= 0.009:
+        aplicado = round(float(invest_auto or 0.0), 2)
+
+    # Sem linha 00000999: CC = Saldo BB − fundos (caso 01/12).
+    # Só se o Saldo BB for maior que o aplicado (senão o BB omitiu CP).
+    if not cc_lido and saldo_total is not None:
+        derivado = round(float(saldo_total) - aplicado, 2)
+        if derivado > 0.009:
+            saldo_cc = derivado
+
     if saldo_total is None:
-        saldo_total = (saldo_cc or 0.0) + (invest_auto or 0.0)
+        saldo_total = float(saldo_cc or 0.0) + float(invest_auto or 0.0)
 
     return {
         "data": data_ref,
@@ -232,25 +259,64 @@ def saldo_resgate_automatico(snapshot: dict) -> float:
     return 0.0
 
 
-def patrimonio_fundos(snapshot: dict) -> float:
-    """Só o aplicado: resgate automático + fundos extras (CP), sem CC nem SD duplicado."""
+def componentes_consolidado(snapshot: dict) -> dict:
+    """CC + SD + CP sem duplicar Invest. Resgate Autom. / Saldo BB.
+
+    Prioriza o quadro de fundos. Se só houver a linha Invest. Resgate Autom.,
+    usa-a como SD quando CP não estiver listado; se CP existir e o auto for
+    aproximadamente SD+CP, deriva SD = auto − CP.
+    """
     if not snapshot:
-        return 0.0
-    auto = float(snapshot.get("invest_resgate_auto") or 0.0)
-    extra = 0.0
+        return {
+            "saldo_cc": 0.0,
+            "fundo_sd": 0.0,
+            "fundo_cp": 0.0,
+            "consolidado": 0.0,
+        }
+
+    cc = round(float(snapshot.get("saldo_cc") or 0.0), 2)
+    fundos: dict[str, float] = {}
     for nome, valor in (snapshot.get("fundos") or {}).items():
-        if normalizar_nome_fundo(nome) == FUNDO_SD:
-            continue
-        extra += float(valor or 0.0)
-    if auto == 0:
-        extra = sum(float(v or 0.0) for v in (snapshot.get("fundos") or {}).values())
-    return round(auto + extra, 2)
+        fundos[normalizar_nome_fundo(nome)] = round(float(valor or 0.0), 2)
+
+    sd = float(fundos.get(FUNDO_SD) or 0.0)
+    cp = float(fundos.get(FUNDO_CP) or 0.0)
+    auto = round(float(snapshot.get("invest_resgate_auto") or 0.0), 2)
+
+    if sd <= 0.009 and auto > 0.009:
+        if cp > 0.009 and auto + 0.02 >= cp:
+            derivado = round(auto - cp, 2)
+            # Auto parece SD+CP (caso 02/12); senão auto é só o SD.
+            if abs(auto - (derivado + cp)) <= 0.02 and derivado > 0.009:
+                sd = derivado
+            else:
+                sd = auto
+        else:
+            sd = auto
+
+    consolidado = round(cc + sd + cp, 2)
+    return {
+        "saldo_cc": cc,
+        "fundo_sd": round(sd, 2),
+        "fundo_cp": round(cp, 2),
+        "consolidado": consolidado,
+    }
+
+
+def saldo_consolidado(snapshot: dict) -> float:
+    """Patrimônio na emissão: conta corrente + SD + CP."""
+    return float(componentes_consolidado(snapshot)["consolidado"])
+
+
+def patrimonio_fundos(snapshot: dict) -> float:
+    """SD + CP (sem CC), sem duplicar Invest. Resgate Autom."""
+    comp = componentes_consolidado(snapshot)
+    return round(float(comp["fundo_sd"]) + float(comp["fundo_cp"]), 2)
 
 
 def patrimonio(snapshot: dict) -> float:
-    """CC + fundos (uso geral)."""
-    cc = float(snapshot.get("saldo_cc") or 0.0)
-    return round(cc + patrimonio_fundos(snapshot), 2)
+    """CC + SD + CP (saldo consolidado da planilha)."""
+    return saldo_consolidado(snapshot)
 
 
 RE_TRANSFERENCIA_FUNDO = re.compile(
@@ -469,94 +535,179 @@ def _analise_por_fundo(
     return por_fundo, round(rendimento, 2), round(aplicacoes_liq, 2), taxa_ref
 
 
-def calcular_rendimento(anterior: dict, atual: dict) -> dict:
-    """Compara Invest. Resgate Autom. entre dois extratos.
+def _distancia_saldo(si: float, sf: float, r: float, d: float) -> float:
+    """Quão perto SF está de SI + R − D (antes do rendimento)."""
+    return abs(round(sf - (si + r - d), 2))
 
-    Aumento → rendimento do intervalo.
-    Queda → resgate/pagamento (não conta como rendimento negativo).
+
+def escolher_despesas_refletidas(
+    si: float,
+    sf: float,
+    creditos: float,
+    *,
+    despesas_novas: float = 0.0,
+    despesas_carregadas: float = 0.0,
+) -> dict:
+    """Escolhe qual fatia de D já está no saldo do extrato.
+
+    Candidatos: 0, só carregadas, só novas, soma. Fica com a que minimiza
+    |SF − (SI + R − D)|. O restante segue pendente para o próximo intervalo.
     """
-    data_ant = anterior.get("data")
-    data_atu = atual.get("data")
-    if isinstance(data_ant, str):
-        data_ant = date.fromisoformat(data_ant[:10])
-    if isinstance(data_atu, str):
-        data_atu = date.fromisoformat(data_atu[:10])
+    r = round(float(creditos or 0.0), 2)
+    novas = round(max(float(despesas_novas or 0.0), 0.0), 2)
+    carregadas = round(max(float(despesas_carregadas or 0.0), 0.0), 2)
+    candidatos = sorted(
+        {
+            0.0,
+            carregadas,
+            novas,
+            round(carregadas + novas, 2),
+        }
+    )
+    melhor_d = 0.0
+    melhor_dist = _distancia_saldo(si, sf, r, 0.0)
+    for d in candidatos:
+        dist = _distancia_saldo(si, sf, r, d)
+        if dist < melhor_dist - 0.005:
+            melhor_dist = dist
+            melhor_d = d
 
-    auto_ant = saldo_resgate_automatico(anterior)
-    auto_atu = saldo_resgate_automatico(atual)
-    variacao = round(auto_atu - auto_ant, 2)
+    total = round(carregadas + novas, 2)
+    pendente_valor = round(max(total - melhor_d, 0.0), 2)
+    return {
+        "despesas_usadas": round(melhor_d, 2),
+        "despesas_pendentes": pendente_valor,
+        "despesas_novas": novas,
+        "despesas_carregadas": carregadas,
+        "distancia": round(melhor_dist, 2),
+    }
+
+
+def calcular_rendimento(
+    anterior: dict,
+    atual: dict,
+    *,
+    creditos: float = 0.0,
+    despesas: float = 0.0,
+    despesas_carregadas: float = 0.0,
+) -> dict:
+    """RF = SF − SI − R + D no saldo consolidado (CC + SD + CP).
+
+    D é a fatia das despesas (novas + carregadas) já refletida no extrato.
+    Se sobrar despesa CSV não refletida, o intervalo fica PENDENTE.
+    """
+    data_ant = _as_date(anterior.get("data"))
+    data_atu = _as_date(atual.get("data"))
+
+    comp_ant = componentes_consolidado(anterior)
+    comp_atu = componentes_consolidado(atual)
+    si = float(comp_ant["consolidado"])
+    sf = float(comp_atu["consolidado"])
+    r = round(float(creditos or 0.0), 2)
+
+    escolha = escolher_despesas_refletidas(
+        si,
+        sf,
+        r,
+        despesas_novas=despesas,
+        despesas_carregadas=despesas_carregadas,
+    )
+    d = float(escolha["despesas_usadas"])
+    pendentes = float(escolha["despesas_pendentes"])
+    residuo = round(sf - si - r + d, 2)
+    variacao = round(sf - si, 2)
     intervalo = (
         (data_atu - data_ant).days
         if isinstance(data_ant, date) and isinstance(data_atu, date)
         else 1
     ) or 1
 
-    usado_pagamento = variacao < -0.009
-    if usado_pagamento:
+    # Overnight típico << 0,15%/dia; resíduo absurdo = conciliação incompleta.
+    limite_residuo = max(abs(si) * TAXA_MAX_DIA * intervalo * 5.0, 200_000.0)
+    residuo_fora_faixa = abs(residuo) > limite_residuo + 0.009
+    pendente = pendentes > 0.009 or residuo_fora_faixa
+    if pendentes > 0.009:
+        situacao = "pendente"
         rendimento = None
-        resgates = round(abs(variacao), 2)
-        situacao = "pagamento"
         motivo = (
-            "Invest. Resgate Autom. menor que no extrato anterior — saldo usado "
-            "para pagamento/dívida. Não é rendimento negativo."
+            "Despesa do CSV ainda não aparece no saldo deste extrato "
+            f"(R$ {pendentes:,.2f}). Concilie o débito bancário antes de lançar."
+            .replace(",", "X")
+            .replace(".", ",")
+            .replace("X", ".")
+        )
+    elif residuo_fora_faixa:
+        situacao = "pendente"
+        rendimento = None
+        motivo = (
+            "Resíduo fora da faixa esperada de rendimento — "
+            "confira receitas/despesas e o horário do extrato."
         )
     else:
-        rendimento = variacao
-        resgates = 0.0
         situacao = "rendimento"
+        rendimento = residuo
         motivo = None
 
-    taxa_bruta = _taxa_dia(auto_ant, variacao, intervalo)
+    taxa_bruta = _taxa_dia(si, residuo if rendimento is not None else variacao, intervalo)
     taxa_rend = (
         None
-        if rendimento is None or auto_ant <= 0.009
-        else round((float(rendimento) / auto_ant / intervalo) * 100, 4)
+        if rendimento is None or si <= 0.009
+        else round((float(rendimento) / si / intervalo) * 100, 4)
     )
 
-    # Detalhe auxiliar (CP e demais) só para conferência visual.
     por_fundo, _, _, taxa_ref = _analise_por_fundo(anterior, atual, dias=intervalo)
     por_fundo.insert(
         0,
         {
-            "fundo": "Invest. Resgate Autom.",
-            "anterior": auto_ant,
-            "atual": auto_atu,
+            "fundo": "Saldo consolidado (CC+SD+CP)",
+            "anterior": si,
+            "atual": sf,
             "variacao": variacao,
             "taxa_dia": None if taxa_bruta is None else round(taxa_bruta * 100, 4),
-            "taxa_periodo": None
-            if auto_ant <= 0.009
-            else round((variacao / auto_ant) * 100, 4),
-            "rendimento": 0.0 if usado_pagamento else variacao,
-            "aplicacao": -variacao if usado_pagamento else 0.0,
-            "alerta": usado_pagamento,
+            "taxa_periodo": None if si <= 0.009 else round((variacao / si) * 100, 4),
+            "rendimento": 0.0 if rendimento is None else float(rendimento),
+            "aplicacao": 0.0,
+            "alerta": pendente,
         },
     )
 
     return {
         "data_anterior": data_ant,
         "data_atual": data_atu,
-        "saldo_anterior": auto_ant,
-        "creditos": 0.0,
-        "despesas": 0.0,
-        "saldo_esperado": auto_ant,
-        "saldo_final": auto_atu,
+        "saldo_anterior": si,
+        "creditos": r,
+        "despesas": d,
+        "despesas_novas": float(escolha["despesas_novas"]),
+        "despesas_carregadas": float(escolha["despesas_carregadas"]),
+        "despesas_pendentes": pendentes,
+        "saldo_esperado": round(si + r - d, 2),
+        "saldo_final": sf,
         "variacao_fundos": variacao,
-        "resgates": resgates,
+        "residuo": residuo,
+        "resgates": 0.0,
         "aplicacoes": 0.0,
         "aplicacoes_livro": 0.0,
         "rendimento_total": rendimento,
-        "usado_pagamento": usado_pagamento,
+        "usado_pagamento": False,
+        "pendente": pendente,
         "situacao_rendimento": situacao,
         "motivo": motivo,
         "taxa_dia": None if taxa_bruta is None else round(taxa_bruta * 100, 4),
         "taxa_dia_ref": round(float(taxa_ref or TAXA_REF_DIA_PADRAO) * 100, 4),
         "taxa_dia_rendimento": taxa_rend,
-        "alerta_taxa": usado_pagamento,
+        "alerta_taxa": pendente,
         "por_fundo": por_fundo,
-        "saldo_cc_anterior": float(anterior.get("saldo_cc") or 0.0),
-        "saldo_cc_atual": float(atual.get("saldo_cc") or 0.0),
-        "invest_resgate_auto_anterior": auto_ant,
-        "invest_resgate_auto_atual": auto_atu,
+        "saldo_cc_anterior": float(comp_ant["saldo_cc"]),
+        "saldo_cc_atual": float(comp_atu["saldo_cc"]),
+        "fundo_sd_anterior": float(comp_ant["fundo_sd"]),
+        "fundo_sd_atual": float(comp_atu["fundo_sd"]),
+        "fundo_cp_anterior": float(comp_ant["fundo_cp"]),
+        "fundo_cp_atual": float(comp_atu["fundo_cp"]),
+        "invest_resgate_auto_anterior": saldo_resgate_automatico(anterior),
+        "invest_resgate_auto_atual": saldo_resgate_automatico(atual),
+        "componentes_anterior": comp_ant,
+        "componentes_atual": comp_atu,
+        "fonte_saldo": "consolidado",
     }
 
 
@@ -694,21 +845,28 @@ def listar_snapshots() -> list[dict]:
 
 
 def serie_rendimentos() -> dict:
-    """Série entre extratos pela linha Invest. Resgate Automático."""
+    """Série entre extratos pelo saldo consolidado (CC + SD + CP)."""
     snaps = listar_snapshots()
     linhas = []
     total_conferido = 0.0
     dias_conferidos = 0
+    intervalos_pendentes = 0
+    despesas_carregadas = 0.0
+    movimentos_ignorados = 0
 
     for indice, atual in enumerate(snaps):
         data_atu = _as_date(atual.get("data"))
-        auto = saldo_resgate_automatico(atual)
+        comp = componentes_consolidado(atual)
+        consolidado = float(comp["consolidado"])
         item = {
             "data": data_atu.isoformat() if data_atu else atual.get("data"),
-            "saldo_cc": atual.get("saldo_cc"),
-            "invest_resgate_auto": auto,
+            "saldo_cc": comp["saldo_cc"],
+            "fundo_sd": comp["fundo_sd"],
+            "fundo_cp": comp["fundo_cp"],
+            "invest_resgate_auto": saldo_resgate_automatico(atual),
             "saldo_total": atual.get("saldo_total"),
-            "patrimonio": auto,
+            "patrimonio": consolidado,
+            "consolidado": consolidado,
             "fundos": dict(atual.get("fundos") or {}),
             "origem": atual.get("origem") or "",
             "atualizado_em": atual.get("atualizado_em") or "",
@@ -718,35 +876,38 @@ def serie_rendimentos() -> dict:
             "saldo_anterior": None,
             "creditos": None,
             "despesas": None,
+            "despesas_pendentes": None,
             "saldo_esperado": None,
-            "saldo_final": auto,
+            "saldo_final": consolidado,
             "variacao_fundos": None,
+            "residuo": None,
             "resgates": None,
             "aplicacoes": None,
             "rendimento_total": None,
             "rendimento_diario": None,
             "usado_pagamento": False,
-            "situacao_rendimento": None,
+            "pendente": False,
+            "situacao_rendimento": "base" if indice == 0 else None,
             "taxa_dia": None,
             "taxa_dia_ref": None,
             "taxa_dia_rendimento": None,
             "alerta_taxa": False,
             "por_fundo": [],
             "motivo": None,
-            "fonte_saldo": "invest_resgate_auto",
+            "fonte_saldo": "consolidado",
             "movimentos_ignorados": 0,
         }
 
         if indice == 0 or data_atu is None:
             item["motivo"] = (
                 "Ponto de partida — o rendimento sai a partir do próximo extrato "
-                "(linha Invest. Resgate Autom.)."
+                "(saldo consolidado CC + SD + CP)."
             )
             item["por_fundo"] = [
                 {
-                    "fundo": "Invest. Resgate Autom.",
-                    "anterior": auto,
-                    "atual": auto,
+                    "fundo": "Saldo consolidado (CC+SD+CP)",
+                    "anterior": consolidado,
+                    "atual": consolidado,
                     "variacao": 0.0,
                     "taxa_dia": None,
                     "rendimento": 0.0,
@@ -758,11 +919,24 @@ def serie_rendimentos() -> dict:
             continue
 
         anterior = snaps[indice - 1]
-        calculo = calcular_rendimento(anterior, atual)
         data_ant = _as_date(anterior.get("data"))
+        # Intervalo (emissão anterior, emissão atual]: movimentos no dia atual
+        # e nos dias intermediários, sem contar o dia-base anterior.
+        inicio_mov = data_ant + timedelta(days=1) if data_ant else data_atu
+        totais = totais_operacionais(inicio_mov, data_atu)
+        movimentos_ignorados += int(totais.get("ignorados") or 0)
+
+        calculo = calcular_rendimento(
+            anterior,
+            atual,
+            creditos=float(totais.get("creditos") or 0.0),
+            despesas=float(totais.get("despesas") or 0.0),
+            despesas_carregadas=despesas_carregadas,
+        )
+        despesas_carregadas = float(calculo.get("despesas_pendentes") or 0.0)
         intervalo = (data_atu - data_ant).days if data_ant else None
         rendimento = calculo.get("rendimento_total")
-        usado_pagamento = bool(calculo.get("usado_pagamento"))
+        pendente = bool(calculo.get("pendente"))
         diario = None
         if rendimento is not None and intervalo and intervalo > 0:
             diario = round(float(rendimento) / intervalo, 2)
@@ -770,7 +944,7 @@ def serie_rendimentos() -> dict:
         avisos = []
         if calculo.get("motivo"):
             avisos.append(calculo["motivo"])
-        if intervalo and intervalo > 1 and not usado_pagamento:
+        if intervalo and intervalo > 1 and not pendente:
             avisos.append(
                 f"Intervalo de {intervalo} dia(s): média/dia = total ÷ {intervalo}."
             )
@@ -783,31 +957,36 @@ def serie_rendimentos() -> dict:
                 else calculo["data_anterior"],
                 "intervalo_dias": intervalo,
                 "saldo_anterior": calculo["saldo_anterior"],
-                "creditos": 0.0,
-                "despesas": 0.0,
+                "creditos": calculo.get("creditos"),
+                "despesas": calculo.get("despesas"),
+                "despesas_pendentes": calculo.get("despesas_pendentes"),
                 "saldo_esperado": calculo["saldo_esperado"],
                 "saldo_final": calculo["saldo_final"],
                 "variacao_fundos": calculo.get("variacao_fundos"),
+                "residuo": calculo.get("residuo"),
                 "resgates": calculo.get("resgates"),
                 "aplicacoes": calculo.get("aplicacoes"),
                 "rendimento_total": rendimento,
                 "rendimento_diario": diario,
-                "usado_pagamento": usado_pagamento,
+                "usado_pagamento": False,
+                "pendente": pendente,
                 "situacao_rendimento": calculo.get("situacao_rendimento"),
                 "taxa_dia": calculo.get("taxa_dia"),
                 "taxa_dia_ref": calculo.get("taxa_dia_ref"),
                 "taxa_dia_rendimento": calculo.get("taxa_dia_rendimento"),
-                "alerta_taxa": usado_pagamento,
+                "alerta_taxa": pendente,
                 "por_fundo": calculo.get("por_fundo") or [],
                 "motivo": " ".join(avisos) if avisos else None,
+                "movimentos_ignorados": int(totais.get("ignorados") or 0),
+                "componentes_anterior": calculo.get("componentes_anterior"),
+                "componentes_atual": calculo.get("componentes_atual"),
             }
         )
+        dias_conferidos += 1
+        if pendente:
+            intervalos_pendentes += 1
         if rendimento is not None:
             total_conferido += float(rendimento)
-            dias_conferidos += 1
-        else:
-            # Intervalo conferido (queda por pagamento), sem somar rendimento.
-            dias_conferidos += 1
         linhas.append(item)
 
     pasta = info_pasta_uploads()
@@ -815,15 +994,16 @@ def serie_rendimentos() -> dict:
         "extratos": len(snaps),
         "dias_livro": len(linhas),
         "dias_conferidos": dias_conferidos,
+        "intervalos_pendentes": intervalos_pendentes,
         "rendimento_total": round(total_conferido, 2),
         "linhas": linhas,
         "pasta": pasta["pasta"],
         "arquivos_total": pasta["pdfs"],
-        "pendentes": 0,
+        "pendentes": intervalos_pendentes,
         "arquivos_lidos": 0,
         "ignorados": [],
-        "movimentos_ignorados": 0,
-        "modo": "fundos",
+        "movimentos_ignorados": movimentos_ignorados,
+        "modo": "consolidado",
     }
 
 
@@ -1075,6 +1255,39 @@ def lancar_rendimento(
     return {"ok": True, "data": dia.isoformat(), "valor": float(valor)}
 
 
+def _calculo_intervalo_na_serie(dia: date) -> Optional[dict]:
+    """Recalcula o intervalo que termina em `dia` com carry de despesas."""
+    snaps = listar_snapshots()
+    if not snaps:
+        return None
+    carregadas = 0.0
+    anterior = None
+    for snap in snaps:
+        data_atu = _as_date(snap.get("data"))
+        if data_atu is None:
+            continue
+        if anterior is None:
+            anterior = snap
+            continue
+        data_ant = _as_date(anterior.get("data"))
+        inicio_mov = data_ant + timedelta(days=1) if data_ant else data_atu
+        totais = totais_operacionais(inicio_mov, data_atu)
+        calculo = calcular_rendimento(
+            anterior,
+            snap,
+            creditos=float(totais.get("creditos") or 0.0),
+            despesas=float(totais.get("despesas") or 0.0),
+            despesas_carregadas=carregadas,
+        )
+        carregadas = float(calculo.get("despesas_pendentes") or 0.0)
+        if data_atu == dia:
+            return calculo
+        anterior = snap
+        if data_atu > dia:
+            break
+    return None
+
+
 def processar_snapshots(
     snapshots: list[dict],
     *,
@@ -1118,14 +1331,20 @@ def processar_snapshots(
                 }
             )
             continue
-        calculo = calcular_rendimento(anterior, snap)
-        if calculo.get("usado_pagamento") or calculo.get("rendimento_total") is None:
+        calculo = _calculo_intervalo_na_serie(dia) or calcular_rendimento(
+            anterior,
+            snap,
+            creditos=0.0,
+            despesas=0.0,
+            despesas_carregadas=0.0,
+        )
+        if calculo.get("pendente") or calculo.get("rendimento_total") is None:
             resultados.append(
                 {
                     **serializar_calculo(calculo),
                     "lancado": False,
                     "motivo": calculo.get("motivo")
-                    or "saldo de Invest. Resgate Autom. menor — não lança rendimento",
+                    or "intervalo pendente de conciliação — não lança rendimento",
                     "snapshot": serializar_snapshot(snap),
                 }
             )
