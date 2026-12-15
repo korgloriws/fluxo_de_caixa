@@ -8,10 +8,13 @@ em que SF/SI = conta corrente + BB RF SD + BB RF CP (sem duplicar
 Invest. Resgate Autom. nem o saldo informado do BB), R = receitas
 e D = despesas do livro na data do fluxo.
 
-Se o PDF da manhã ainda não debitou a despesa do CSV daquele dia,
-o consolidado é ajustado para saldo econômico de fim de dia
-(SF_extrato − despesa ainda não refletida). A despesa permanece
-no mesmo dia do fluxo — não é empurrada para o dia seguinte.
+Se o PDF da manhã ainda não refletiu receita/despesa do fluxo,
+o consolidado econômico de fim de dia ajusta:
+
+  SF_econ = SF_extrato − D_não_refletida + R_não_refletida
+
+R e D permanecem na data do fluxo (não são empurrados para outro dia).
+Rendimento negativo residual não é lançado como receita.
 """
 
 from __future__ import annotations
@@ -550,37 +553,49 @@ def escolher_despesas_refletidas(
     despesas_novas: float = 0.0,
     despesas_carregadas: float = 0.0,
 ) -> dict:
-    """Escolhe qual fatia de D já está no saldo do extrato.
-
-    Candidatos: 0, só carregadas, só novas, soma. Fica com a que minimiza
-    |SF − (SI + R − D)|. O restante segue pendente para o próximo intervalo.
-    """
+    """Escolhe qual fatia de D já está no saldo do extrato (legado / testes)."""
     r = round(float(creditos or 0.0), 2)
     novas = round(max(float(despesas_novas or 0.0), 0.0), 2)
     carregadas = round(max(float(despesas_carregadas or 0.0), 0.0), 2)
-    candidatos = sorted(
-        {
-            0.0,
-            carregadas,
-            novas,
-            round(carregadas + novas, 2),
-        }
-    )
-    melhor_d = 0.0
-    melhor_dist = _distancia_saldo(si, sf, r, 0.0)
-    for d in candidatos:
-        dist = _distancia_saldo(si, sf, r, d)
-        if dist < melhor_dist - 0.005:
-            melhor_dist = dist
-            melhor_d = d
-
     total = round(carregadas + novas, 2)
-    pendente_valor = round(max(total - melhor_d, 0.0), 2)
+    fluxo = escolher_fluxos_refletidos(si, sf, r, total)
     return {
-        "despesas_usadas": round(melhor_d, 2),
-        "despesas_pendentes": pendente_valor,
+        "despesas_usadas": float(fluxo["despesas_usadas"]),
+        "despesas_pendentes": float(fluxo["despesas_nao_refletidas"]),
         "despesas_novas": novas,
         "despesas_carregadas": carregadas,
+        "distancia": float(fluxo["distancia"]),
+    }
+
+
+def escolher_fluxos_refletidos(
+    si: float,
+    sf: float,
+    creditos: float,
+    despesas: float,
+) -> dict:
+    """Escolhe quanto de R e D já está no extrato.
+
+    Testa combinações 0/total de receita e despesa e fica com a que
+    minimiza |SF − (SI + R − D)|.
+    """
+    r = round(max(float(creditos or 0.0), 0.0), 2)
+    d = round(max(float(despesas or 0.0), 0.0), 2)
+    melhor_r = 0.0
+    melhor_d = 0.0
+    melhor_dist = _distancia_saldo(si, sf, 0.0, 0.0)
+    for rr in sorted({0.0, r}):
+        for dd in sorted({0.0, d}):
+            dist = _distancia_saldo(si, sf, rr, dd)
+            if dist < melhor_dist - 0.005:
+                melhor_dist = dist
+                melhor_r = rr
+                melhor_d = dd
+    return {
+        "receitas_usadas": round(melhor_r, 2),
+        "despesas_usadas": round(melhor_d, 2),
+        "receitas_nao_refletidas": round(max(r - melhor_r, 0.0), 2),
+        "despesas_nao_refletidas": round(max(d - melhor_d, 0.0), 2),
         "distancia": round(melhor_dist, 2),
     }
 
@@ -596,10 +611,8 @@ def calcular_rendimento(
 ) -> dict:
     """RF = SF − SI − R + D no saldo consolidado (CC + SD + CP).
 
-    D fica na data do fluxo (livro). Se o extrato ainda não debitou parte
-    de D, o SF econômico vira SF_extrato − D_não_refletida (fim de dia).
-    `despesas_carregadas` é ignorado (compatibilidade); o encadeamento usa
-    `saldo_anterior_economico`.
+    R e D ficam na data do fluxo. O SF econômico incorpora o que o PDF
+    ainda não refletiu: SF − D_não_refletida + R_não_refletida.
     """
     del despesas_carregadas  # legado do carry; não desloca mais despesa
 
@@ -615,18 +628,13 @@ def calcular_rendimento(
         if saldo_anterior_economico is not None
         else si_bruto
     )
-    r = round(float(creditos or 0.0), 2)
+    r = round(max(float(creditos or 0.0), 0.0), 2)
     d = round(max(float(despesas or 0.0), 0.0), 2)
 
-    escolha = escolher_despesas_refletidas(
-        si,
-        sf_bruto,
-        r,
-        despesas_novas=d,
-        despesas_carregadas=0.0,
-    )
-    d_nao_refletida = float(escolha["despesas_pendentes"])
-    sf = round(sf_bruto - d_nao_refletida, 2)
+    fluxo = escolher_fluxos_refletidos(si, sf_bruto, r, d)
+    r_nao = float(fluxo["receitas_nao_refletidas"])
+    d_nao = float(fluxo["despesas_nao_refletidas"])
+    sf = round(sf_bruto - d_nao + r_nao, 2)
     residuo = round(sf - si - r + d, 2)
     variacao = round(sf - si, 2)
     intervalo = (
@@ -638,18 +646,30 @@ def calcular_rendimento(
     # Overnight típico << 0,15%/dia; resíduo absurdo = conciliação incompleta.
     limite_residuo = max(abs(si) * TAXA_MAX_DIA * intervalo * 5.0, 200_000.0)
     residuo_fora_faixa = abs(residuo) > limite_residuo + 0.009
-    pendente = residuo_fora_faixa
+    # Imposto/crédito sem eco no extrato não vira rendimento negativo lançável.
+    rendimento_negativo = residuo < -0.009
+    pendente = residuo_fora_faixa or rendimento_negativo
     avisos: list[str] = []
-    if d_nao_refletida > 0.009:
+    if d_nao > 0.009 or r_nao > 0.009:
+        partes = [f"extrato R$ {sf_bruto:,.2f}"]
+        if d_nao > 0.009:
+            partes.append(f"− despesa ainda não no PDF (R$ {d_nao:,.2f})")
+        if r_nao > 0.009:
+            partes.append(f"+ receita ainda não no PDF (R$ {r_nao:,.2f})")
         avisos.append(
-            "Saldo econômico: extrato "
-            f"R$ {sf_bruto:,.2f} − despesa do fluxo ainda não no PDF "
-            f"(R$ {d_nao_refletida:,.2f})."
+            ("Saldo econômico: " + " ".join(partes) + ".")
             .replace(",", "X")
             .replace(".", ",")
             .replace("X", ".")
         )
-    if residuo_fora_faixa:
+    if rendimento_negativo and not residuo_fora_faixa:
+        situacao = "pendente"
+        rendimento = None
+        avisos.append(
+            "Resíduo negativo — receita do livro maior que a variação do extrato; "
+            "não lança rendimento."
+        )
+    elif residuo_fora_faixa:
         situacao = "pendente"
         rendimento = None
         avisos.append(
@@ -694,8 +714,10 @@ def calcular_rendimento(
         "despesas_novas": d,
         "despesas_carregadas": 0.0,
         "despesas_pendentes": 0.0,
-        "despesas_nao_refletidas": d_nao_refletida,
-        "ajuste_despesa": d_nao_refletida,
+        "despesas_nao_refletidas": d_nao,
+        "receitas_nao_refletidas": r_nao,
+        "ajuste_despesa": d_nao,
+        "ajuste_receita": r_nao,
         "consolidado_extrato_anterior": si_bruto,
         "consolidado_extrato_atual": sf_bruto,
         "saldo_esperado": round(si + r - d, 2),
@@ -1362,7 +1384,12 @@ def processar_snapshots(
             despesas=0.0,
             despesas_carregadas=0.0,
         )
-        if calculo.get("pendente") or calculo.get("rendimento_total") is None:
+        rendimento_val = calculo.get("rendimento_total")
+        if (
+            calculo.get("pendente")
+            or rendimento_val is None
+            or float(rendimento_val) < -0.009
+        ):
             resultados.append(
                 {
                     **serializar_calculo(calculo),
@@ -1375,7 +1402,7 @@ def processar_snapshots(
             continue
         lancamento = lancar_rendimento(
             dia,
-            float(calculo["rendimento_total"] or 0),
+            float(rendimento_val or 0),
             usuario=usuario,
             origem=origem,
             liberados=liberados,

@@ -125,6 +125,45 @@ def test_27_limpo_com_despesa_no_extrato():
     assert calc27["rendimento_total"] == 26858.14
 
 
+def test_receita_sem_eco_no_extrato_vira_saldo_economico_zero():
+    """IPVA no livro com consolidado igual → RF=0 (não rende negativo)."""
+    base = EXTRATOS[date(2026, 12, 3)]
+    mesmo = dict(base)
+    mesmo["data"] = date(2026, 12, 4)
+    # Força o mesmo consolidado (sem eco da receita no extrato).
+    mesmo["saldo_cc"] = base["saldo_cc"]
+    mesmo["invest_resgate_auto"] = base["invest_resgate_auto"]
+    mesmo["fundos"] = dict(base["fundos"])
+    calc = calcular_rendimento(
+        base,
+        mesmo,
+        creditos=21416.01,
+        despesas=0.0,
+    )
+    assert calc["creditos"] == 21416.01
+    assert calc["ajuste_receita"] == 21416.01
+    assert calc["residuo"] == 0.0
+    assert calc["rendimento_total"] == 0.0
+    assert calc["pendente"] is False
+
+
+def test_nao_aceita_rendimento_negativo_quando_r_maior_que_variacao():
+    """Receita refletida no extrato, mas maior que a alta → não lança negativo."""
+    ant = _snap(date(2026, 12, 8), 0.0, 1000.0, 0.0)
+    atu = _snap(date(2026, 12, 9), 0.0, 1050.0, 0.0)
+    calc = calcular_rendimento(
+        ant,
+        atu,
+        creditos=80.0,
+        despesas=0.0,
+    )
+    # Melhor encaixe usa R=80 (distância 30) em vez de R=0 (distância 50).
+    assert calc["ajuste_receita"] == 0.0
+    assert calc["residuo"] == -30.0
+    assert calc["pendente"] is True
+    assert calc["rendimento_total"] is None
+
+
 def test_30_mantem_despesa_no_dia_e_ajusta_saldo():
     calc30 = calcular_rendimento(
         EXTRATOS[date(2026, 11, 27)],
