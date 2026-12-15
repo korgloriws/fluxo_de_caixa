@@ -560,8 +560,8 @@
           <div class="cartao-titulo">Rendimentos dos fundos</div>
           <div class="cartao-subtitulo">
             Saldo consolidado <strong>CC + SD + CP</strong>:
-            rendimento = saldo final − anterior − receitas + despesas.
-            Intervalos com CSV ainda não debitado no extrato ficam pendentes.
+            rendimento = saldo final − anterior − receitas + despesas (data do fluxo).
+            Se o PDF da manhã ainda não debitou, o saldo é ajustado para fim de dia.
           </div>
         </div>
         <button class="btn btn-pequeno btn-primario" type="button" id="btn-rendimentos-reler">
@@ -959,5 +959,5 @@
 </script>
 <script src="{{ root_path }}/static/js/auth-ui.js?v=5"></script>
 <script src="{{ root_path }}/static/js/graficos.js"></script>
-<script src="{{ root_path }}/static/js/app.js?v=37"></script>
+<script src="{{ root_path }}/static/js/app.js?v=38"></script>
 {% endblock %}

@@ -2099,7 +2099,7 @@
     const pendentes = Number(dados.intervalos_pendentes || dados.pendentes || 0);
     $('#rendimentos-status').textContent =
       'Fórmula: rendimento = consolidado final − anterior − receitas + despesas (CC + SD + CP). ' +
-      'Pendências = CSV ainda não refletido no extrato da emissão.';
+      'Despesa na data do fluxo; se o PDF ainda não debitou, usa saldo econômico (extrato − despesa).';
 
     const kpiQtd = (rotulo, numero, classe, rodape) => `
       <div class="kpi ${classe}">

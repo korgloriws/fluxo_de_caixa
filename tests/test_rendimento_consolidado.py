@@ -9,7 +9,6 @@ from app.rendimentos import (
     FUNDO_SD,
     calcular_rendimento,
     componentes_consolidado,
-    escolher_despesas_refletidas,
     extrair_snapshot_extrato,
     saldo_consolidado,
 )
@@ -53,7 +52,7 @@ CONSOLIDADOS = {
     date(2026, 12, 7): 5944264.27,
 }
 
-# Receitas/despesas novas por data do extrato atual (intervalo aberto no anterior).
+# Receitas/despesas na data do fluxo (sem deslocar D).
 FLUXOS = {
     date(2026, 11, 27): {"r": 0.0, "d": 201125.65},
     date(2026, 11, 30): {"r": 3531652.05, "d": 31790838.23},
@@ -64,7 +63,6 @@ FLUXOS = {
     date(2026, 12, 7): {"r": 0.0, "d": 0.0},
 }
 
-# Resíduos da aba Conciliacao (com hipóteses de deslocamento temporal).
 RESIDUOS = {
     date(2026, 11, 27): 26858.14,
     date(2026, 11, 30): 29642.51,
@@ -83,16 +81,16 @@ def test_saldo_consolidado_bate_com_planilha():
 
 
 def test_componentes_nao_duplicam_cp_quando_auto_e_soma():
-    # 02/12: Invest. Resgate Autom. = SD + CP
     comp = componentes_consolidado(EXTRATOS[date(2026, 12, 2)])
     assert comp["fundo_sd"] == 66369.85
     assert comp["fundo_cp"] == 5819078.94
     assert comp["consolidado"] == 5885448.79
 
 
-def test_serie_residuos_planilha_com_carry():
+def test_serie_residuos_com_despesa_na_data_do_fluxo():
+    """D permanece no dia do CSV; SF econômico absorve o que o PDF ainda não debitou."""
     dias = sorted(EXTRATOS)
-    carregadas = 0.0
+    si_econ = None
     for i in range(1, len(dias)):
         ant = dias[i - 1]
         atu = dias[i]
@@ -102,16 +100,19 @@ def test_serie_residuos_planilha_com_carry():
             EXTRATOS[atu],
             creditos=fluxo["r"],
             despesas=fluxo["d"],
-            despesas_carregadas=carregadas,
+            saldo_anterior_economico=si_econ,
         )
-        carregadas = float(calc["despesas_pendentes"])
+        si_econ = float(calc["saldo_final"])
+        assert calc["despesas"] == fluxo["d"], f"{atu}: D deslocada"
         assert calc["residuo"] == RESIDUOS[atu], (
             f"{ant}->{atu}: residuo {calc['residuo']} != {RESIDUOS[atu]} "
-            f"(D={calc['despesas']}, pend={calc['despesas_pendentes']})"
+            f"(D={calc['despesas']}, ajuste={calc.get('ajuste_despesa')})"
         )
+        assert calc["pendente"] is False
+        assert calc["rendimento_total"] == RESIDUOS[atu]
 
 
-def test_27_limpo_e_30_pendente():
+def test_27_limpo_com_despesa_no_extrato():
     calc27 = calcular_rendimento(
         EXTRATOS[date(2026, 11, 26)],
         EXTRATOS[date(2026, 11, 27)],
@@ -119,44 +120,71 @@ def test_27_limpo_e_30_pendente():
         despesas=201125.65,
     )
     assert calc27["pendente"] is False
+    assert calc27["ajuste_despesa"] == 0.0
+    assert calc27["despesas"] == 201125.65
     assert calc27["rendimento_total"] == 26858.14
 
+
+def test_30_mantem_despesa_no_dia_e_ajusta_saldo():
     calc30 = calcular_rendimento(
         EXTRATOS[date(2026, 11, 27)],
         EXTRATOS[date(2026, 11, 30)],
         creditos=3531652.05,
         despesas=31790838.23,
     )
-    assert calc30["pendente"] is True
-    assert calc30["rendimento_total"] is None
+    assert calc30["despesas"] == 31790838.23
+    assert calc30["ajuste_despesa"] == 31790838.23
+    assert calc30["saldo_final"] == round(31830318.30 - 31790838.23, 2)
     assert calc30["residuo"] == 29642.51
-    assert calc30["despesas_pendentes"] == 31790838.23
+    assert calc30["pendente"] is False
+    assert calc30["rendimento_total"] == 29642.51
 
 
-def test_01_consome_carry_do_30_e_carrega_csv_do_01():
-    escolha = escolher_despesas_refletidas(
-        CONSOLIDADOS[date(2026, 11, 30)],
-        CONSOLIDADOS[date(2026, 12, 1)],
-        5868192.44,
-        despesas_novas=77990.55,
-        despesas_carregadas=31790838.23,
+def test_01_usa_saldo_economico_do_30():
+    calc30 = calcular_rendimento(
+        EXTRATOS[date(2026, 11, 27)],
+        EXTRATOS[date(2026, 11, 30)],
+        creditos=3531652.05,
+        despesas=31790838.23,
     )
-    assert escolha["despesas_usadas"] == 31790838.23
-    assert escolha["despesas_pendentes"] == 77990.55
-
-    calc = calcular_rendimento(
+    calc01 = calcular_rendimento(
         EXTRATOS[date(2026, 11, 30)],
         EXTRATOS[date(2026, 12, 1)],
         creditos=5868192.44,
         despesas=77990.55,
-        despesas_carregadas=31790838.23,
+        saldo_anterior_economico=calc30["saldo_final"],
     )
-    assert calc["residuo"] == 26859.72
-    assert calc["pendente"] is True
-    assert calc["despesas_pendentes"] == 77990.55
+    assert calc01["despesas"] == 77990.55
+    assert calc01["ajuste_despesa"] == 77990.55
+    assert calc01["residuo"] == 26859.72
+    assert calc01["pendente"] is False
 
 
 def test_dias_sem_movimento_sao_rendimento_limpo():
+    # Encadeia a partir do 01 econômico para chegar no 02.
+    calc30 = calcular_rendimento(
+        EXTRATOS[date(2026, 11, 27)],
+        EXTRATOS[date(2026, 11, 30)],
+        creditos=3531652.05,
+        despesas=31790838.23,
+    )
+    calc01 = calcular_rendimento(
+        EXTRATOS[date(2026, 11, 30)],
+        EXTRATOS[date(2026, 12, 1)],
+        creditos=5868192.44,
+        despesas=77990.55,
+        saldo_anterior_economico=calc30["saldo_final"],
+    )
+    calc02 = calcular_rendimento(
+        EXTRATOS[date(2026, 12, 1)],
+        EXTRATOS[date(2026, 12, 2)],
+        creditos=0.0,
+        despesas=0.0,
+        saldo_anterior_economico=calc01["saldo_final"],
+    )
+    assert calc02["rendimento_total"] == 28907.11
+
+    si = calc02["saldo_final"]
     for ant, atu, esperado in [
         (date(2026, 12, 2), date(2026, 12, 3), 23404.67),
         (date(2026, 12, 3), date(2026, 12, 4), 18505.30),
@@ -167,9 +195,11 @@ def test_dias_sem_movimento_sao_rendimento_limpo():
             EXTRATOS[atu],
             creditos=0.0,
             despesas=0.0,
+            saldo_anterior_economico=si,
         )
         assert calc["pendente"] is False
         assert calc["rendimento_total"] == esperado
+        si = calc["saldo_final"]
 
 
 def test_deriva_cc_quando_falta_linha_00000999():
@@ -197,5 +227,4 @@ def test_nao_inventa_cc_quando_saldo_bb_omite_cp():
     ]
     snap = extrair_snapshot_extrato(linhas)
     assert snap is not None
-    # Saldo BB omite CP → diferença negativa → CC permanece 0.
     assert float(snap["saldo_cc"]) == 0.0

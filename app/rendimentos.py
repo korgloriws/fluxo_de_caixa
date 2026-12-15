@@ -6,10 +6,12 @@ Fórmula entre dois extratos consecutivos:
 
 em que SF/SI = conta corrente + BB RF SD + BB RF CP (sem duplicar
 Invest. Resgate Autom. nem o saldo informado do BB), R = receitas
-externas do intervalo e D = despesas efetivamente refletidas no saldo.
+e D = despesas do livro na data do fluxo.
 
-Quando o CSV do dia ainda não aparece no extrato (emissão matinal),
-o intervalo fica PENDENTE e a despesa é carregada para o próximo.
+Se o PDF da manhã ainda não debitou a despesa do CSV daquele dia,
+o consolidado é ajustado para saldo econômico de fim de dia
+(SF_extrato − despesa ainda não refletida). A despesa permanece
+no mesmo dia do fluxo — não é empurrada para o dia seguinte.
 """
 
 from __future__ import annotations
@@ -589,31 +591,42 @@ def calcular_rendimento(
     *,
     creditos: float = 0.0,
     despesas: float = 0.0,
+    saldo_anterior_economico: Optional[float] = None,
     despesas_carregadas: float = 0.0,
 ) -> dict:
     """RF = SF − SI − R + D no saldo consolidado (CC + SD + CP).
 
-    D é a fatia das despesas (novas + carregadas) já refletida no extrato.
-    Se sobrar despesa CSV não refletida, o intervalo fica PENDENTE.
+    D fica na data do fluxo (livro). Se o extrato ainda não debitou parte
+    de D, o SF econômico vira SF_extrato − D_não_refletida (fim de dia).
+    `despesas_carregadas` é ignorado (compatibilidade); o encadeamento usa
+    `saldo_anterior_economico`.
     """
+    del despesas_carregadas  # legado do carry; não desloca mais despesa
+
     data_ant = _as_date(anterior.get("data"))
     data_atu = _as_date(atual.get("data"))
 
     comp_ant = componentes_consolidado(anterior)
     comp_atu = componentes_consolidado(atual)
-    si = float(comp_ant["consolidado"])
-    sf = float(comp_atu["consolidado"])
+    si_bruto = float(comp_ant["consolidado"])
+    sf_bruto = float(comp_atu["consolidado"])
+    si = (
+        round(float(saldo_anterior_economico), 2)
+        if saldo_anterior_economico is not None
+        else si_bruto
+    )
     r = round(float(creditos or 0.0), 2)
+    d = round(max(float(despesas or 0.0), 0.0), 2)
 
     escolha = escolher_despesas_refletidas(
         si,
-        sf,
+        sf_bruto,
         r,
-        despesas_novas=despesas,
-        despesas_carregadas=despesas_carregadas,
+        despesas_novas=d,
+        despesas_carregadas=0.0,
     )
-    d = float(escolha["despesas_usadas"])
-    pendentes = float(escolha["despesas_pendentes"])
+    d_nao_refletida = float(escolha["despesas_pendentes"])
+    sf = round(sf_bruto - d_nao_refletida, 2)
     residuo = round(sf - si - r + d, 2)
     variacao = round(sf - si, 2)
     intervalo = (
@@ -625,28 +638,29 @@ def calcular_rendimento(
     # Overnight típico << 0,15%/dia; resíduo absurdo = conciliação incompleta.
     limite_residuo = max(abs(si) * TAXA_MAX_DIA * intervalo * 5.0, 200_000.0)
     residuo_fora_faixa = abs(residuo) > limite_residuo + 0.009
-    pendente = pendentes > 0.009 or residuo_fora_faixa
-    if pendentes > 0.009:
-        situacao = "pendente"
-        rendimento = None
-        motivo = (
-            "Despesa do CSV ainda não aparece no saldo deste extrato "
-            f"(R$ {pendentes:,.2f}). Concilie o débito bancário antes de lançar."
+    pendente = residuo_fora_faixa
+    avisos: list[str] = []
+    if d_nao_refletida > 0.009:
+        avisos.append(
+            "Saldo econômico: extrato "
+            f"R$ {sf_bruto:,.2f} − despesa do fluxo ainda não no PDF "
+            f"(R$ {d_nao_refletida:,.2f})."
             .replace(",", "X")
             .replace(".", ",")
             .replace("X", ".")
         )
-    elif residuo_fora_faixa:
+    if residuo_fora_faixa:
         situacao = "pendente"
         rendimento = None
-        motivo = (
+        avisos.append(
             "Resíduo fora da faixa esperada de rendimento — "
             "confira receitas/despesas e o horário do extrato."
         )
     else:
         situacao = "rendimento"
         rendimento = residuo
-        motivo = None
+
+    motivo = " ".join(avisos) if avisos else None
 
     taxa_bruta = _taxa_dia(si, residuo if rendimento is not None else variacao, intervalo)
     taxa_rend = (
@@ -677,9 +691,13 @@ def calcular_rendimento(
         "saldo_anterior": si,
         "creditos": r,
         "despesas": d,
-        "despesas_novas": float(escolha["despesas_novas"]),
-        "despesas_carregadas": float(escolha["despesas_carregadas"]),
-        "despesas_pendentes": pendentes,
+        "despesas_novas": d,
+        "despesas_carregadas": 0.0,
+        "despesas_pendentes": 0.0,
+        "despesas_nao_refletidas": d_nao_refletida,
+        "ajuste_despesa": d_nao_refletida,
+        "consolidado_extrato_anterior": si_bruto,
+        "consolidado_extrato_atual": sf_bruto,
         "saldo_esperado": round(si + r - d, 2),
         "saldo_final": sf,
         "variacao_fundos": variacao,
@@ -851,8 +869,8 @@ def serie_rendimentos() -> dict:
     total_conferido = 0.0
     dias_conferidos = 0
     intervalos_pendentes = 0
-    despesas_carregadas = 0.0
     movimentos_ignorados = 0
+    saldo_economico_anterior: Optional[float] = None
 
     for indice, atual in enumerate(snaps):
         data_atu = _as_date(atual.get("data"))
@@ -877,6 +895,7 @@ def serie_rendimentos() -> dict:
             "creditos": None,
             "despesas": None,
             "despesas_pendentes": None,
+            "ajuste_despesa": None,
             "saldo_esperado": None,
             "saldo_final": consolidado,
             "variacao_fundos": None,
@@ -915,6 +934,7 @@ def serie_rendimentos() -> dict:
                     "alerta": False,
                 }
             ]
+            saldo_economico_anterior = consolidado
             linhas.append(item)
             continue
 
@@ -931,9 +951,9 @@ def serie_rendimentos() -> dict:
             atual,
             creditos=float(totais.get("creditos") or 0.0),
             despesas=float(totais.get("despesas") or 0.0),
-            despesas_carregadas=despesas_carregadas,
+            saldo_anterior_economico=saldo_economico_anterior,
         )
-        despesas_carregadas = float(calculo.get("despesas_pendentes") or 0.0)
+        saldo_economico_anterior = float(calculo.get("saldo_final") or consolidado)
         intervalo = (data_atu - data_ant).days if data_ant else None
         rendimento = calculo.get("rendimento_total")
         pendente = bool(calculo.get("pendente"))
@@ -960,8 +980,11 @@ def serie_rendimentos() -> dict:
                 "creditos": calculo.get("creditos"),
                 "despesas": calculo.get("despesas"),
                 "despesas_pendentes": calculo.get("despesas_pendentes"),
+                "ajuste_despesa": calculo.get("ajuste_despesa"),
+                "consolidado_extrato_atual": calculo.get("consolidado_extrato_atual"),
                 "saldo_esperado": calculo["saldo_esperado"],
                 "saldo_final": calculo["saldo_final"],
+                "consolidado": calculo["saldo_final"],
                 "variacao_fundos": calculo.get("variacao_fundos"),
                 "residuo": calculo.get("residuo"),
                 "resgates": calculo.get("resgates"),
@@ -1256,17 +1279,18 @@ def lancar_rendimento(
 
 
 def _calculo_intervalo_na_serie(dia: date) -> Optional[dict]:
-    """Recalcula o intervalo que termina em `dia` com carry de despesas."""
+    """Recalcula o intervalo que termina em `dia` com saldo econômico encadeado."""
     snaps = listar_snapshots()
     if not snaps:
         return None
-    carregadas = 0.0
+    saldo_econ: Optional[float] = None
     anterior = None
     for snap in snaps:
         data_atu = _as_date(snap.get("data"))
         if data_atu is None:
             continue
         if anterior is None:
+            saldo_econ = float(componentes_consolidado(snap)["consolidado"])
             anterior = snap
             continue
         data_ant = _as_date(anterior.get("data"))
@@ -1277,9 +1301,9 @@ def _calculo_intervalo_na_serie(dia: date) -> Optional[dict]:
             snap,
             creditos=float(totais.get("creditos") or 0.0),
             despesas=float(totais.get("despesas") or 0.0),
-            despesas_carregadas=carregadas,
+            saldo_anterior_economico=saldo_econ,
         )
-        carregadas = float(calculo.get("despesas_pendentes") or 0.0)
+        saldo_econ = float(calculo.get("saldo_final") or 0.0)
         if data_atu == dia:
             return calculo
         anterior = snap
