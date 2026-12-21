@@ -659,9 +659,13 @@ def api_rendimentos(sincronizar: bool = Query(False)):
 
 @app.post("/api/rendimentos/reler-uploads")
 def api_rendimentos_reler(request: Request):
-    """Reprocessa os PDFs já salvos em uploads/ (teste da aba Rendimentos)."""
-    exige_login(request)
-    return rendimentos.reler_uploads()
+    """Reprocessa uploads/ e regrava RENDIMENTOS no livro pela série consolidada."""
+    usuario = exige_login(request)
+    return rendimentos.reler_uploads(
+        usuario=usuario,
+        liberados=meses_liberados(request),
+        sincronizar_livro=True,
+    )
 
 
 # ------------------------------------------------------------------

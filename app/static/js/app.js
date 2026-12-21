@@ -2203,8 +2203,16 @@
       renderizarRendimentos(dados);
       const lidos = Number(dados?.arquivos_lidos || 0);
       const total = Number(dados?.arquivos_total || 0);
-      const msg = lidos
-        ? `Relidos ${lidos} de ${total} PDF(s) da pasta uploads — cálculo consolidado atualizado.`
+      const sync = dados?.sincronizacao_livro || {};
+      const gravados = Number(sync.gravados || 0);
+      const zerados = Number(sync.zerados || 0);
+      const partes = [];
+      if (lidos) partes.push(`relidos ${lidos}/${total} PDF(s)`);
+      if (gravados || zerados) {
+        partes.push(`livro: ${gravados} lançado(s), ${zerados} zerado(s)`);
+      }
+      const msg = partes.length
+        ? `Cálculo atualizado — ${partes.join(' · ')}.`
         : 'Cálculo atualizado pelo saldo consolidado (CC + SD + CP).';
       notificar(msg, 'sucesso');
     } catch (erro) {

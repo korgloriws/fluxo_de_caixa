@@ -47,6 +47,11 @@ RE_SALDO_TOTAL = re.compile(
     r"^Saldo\s+([\d.]+,\d{2})",
     re.IGNORECASE,
 )
+# Conta corrente quando não há linha 00000999 (ex.: "SaldoAtual 1.061.858,80 C").
+RE_SALDO_ATUAL = re.compile(
+    r"Saldo\s*Atual\s+([\d.]+,\d{2})\s*([CD])?",
+    re.IGNORECASE,
+)
 RE_CABECALHO_FUNDOS = re.compile(
     r"Saldo\s*de\s*fundos\s*de\s*investimento",
     re.IGNORECASE,
@@ -83,6 +88,7 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
     data_ref: Optional[date] = None
     saldo_cc = None
     cc_lido = False
+    saldo_atual = None
     invest_auto = None
     saldo_total = None
     fundos: dict[str, float] = {}
@@ -102,6 +108,13 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
                 saldo_cc = -abs(float(saldo_cc or 0.0))
             cc_lido = True
             lendo_fundos = False
+            continue
+
+        atual = RE_SALDO_ATUAL.search(texto)
+        if atual and not cc_lido:
+            saldo_atual = parse_number(atual.group(1))
+            if (atual.group(2) or "").upper() == "D":
+                saldo_atual = -abs(float(saldo_atual or 0.0))
             continue
 
         invest = RE_INVEST_AUTO.search(texto)
@@ -152,12 +165,23 @@ def extrair_snapshot_extrato(linhas: list[str]) -> Optional[dict]:
     if aplicado <= 0.009:
         aplicado = round(float(invest_auto or 0.0), 2)
 
-    # Sem linha 00000999: CC = Saldo BB − fundos (caso 01/12).
-    # Só se o Saldo BB for maior que o aplicado (senão o BB omitiu CP).
-    if not cc_lido and saldo_total is not None:
-        derivado = round(float(saldo_total) - aplicado, 2)
-        if derivado > 0.009:
-            saldo_cc = derivado
+    # Sem linha 00000999: recupera CC.
+    # 1) SaldoAtual (crédito parado na conta antes do sweep).
+    # 2) Saldo BB − Invest. Resgate Autom. (layout típico do BB).
+    # 3) Saldo BB − (SD+CP) só quando o Saldo cobre os fundos (caso 01/12).
+    if not cc_lido:
+        if saldo_atual is not None and abs(float(saldo_atual)) > 0.009:
+            saldo_cc = float(saldo_atual)
+        elif saldo_total is not None and float(invest_auto or 0.0) > 0.009:
+            derivado_auto = round(float(saldo_total) - float(invest_auto or 0.0), 2)
+            if abs(derivado_auto) > 0.009:
+                saldo_cc = derivado_auto
+            else:
+                saldo_cc = 0.0
+        elif saldo_total is not None:
+            derivado = round(float(saldo_total) - aplicado, 2)
+            if derivado > 0.009:
+                saldo_cc = derivado
 
     if saldo_total is None:
         saldo_total = float(saldo_cc or 0.0) + float(invest_auto or 0.0)
@@ -634,6 +658,11 @@ def calcular_rendimento(
     fluxo = escolher_fluxos_refletidos(si, sf_bruto, r, d)
     r_nao = float(fluxo["receitas_nao_refletidas"])
     d_nao = float(fluxo["despesas_nao_refletidas"])
+    # Se o crédito já está estacionado na CC do extrato, não soma de novo
+    # no saldo econômico (senão vira rendimento fantasma no dia do sweep).
+    cc_atual = float(comp_atu["saldo_cc"])
+    if r_nao > 0.009 and cc_atual + 0.02 >= r_nao:
+        r_nao = 0.0
     sf = round(sf_bruto - d_nao + r_nao, 2)
     residuo = round(sf - si - r + d, 2)
     variacao = round(sf - si, 2)
@@ -1196,9 +1225,23 @@ def sincronizar_uploads(*, forcar: bool = False, limite: int = 4) -> dict:
     return serie
 
 
-def reler_uploads() -> dict:
-    """Reprocessa todos os PDFs da pasta de uploads."""
-    return sincronizar_uploads(forcar=True, limite=500)
+def reler_uploads(
+    *,
+    usuario: Optional[dict] = None,
+    liberados: Optional[list[str]] = None,
+    sincronizar_livro: bool = True,
+) -> dict:
+    """Reprocessa todos os PDFs da pasta de uploads e alinha o livro."""
+    serie = sincronizar_uploads(forcar=True, limite=500)
+    if sincronizar_livro and usuario:
+        sync = sincronizar_lancamentos_serie(
+            serie,
+            usuario=usuario,
+            origem=f"rendimentos:{usuario.get('login') or 'sistema'}",
+            liberados=list(liberados or []),
+        )
+        serie["sincronizacao_livro"] = sync
+    return serie
 
 
 def serializar_snapshot(snapshot: Optional[dict]) -> Optional[dict]:
@@ -1227,14 +1270,18 @@ def serializar_calculo(calculo: dict) -> dict:
 
 
 def preservar_rendimentos(existentes: list[dict], novas: list[dict]) -> list[dict]:
-    """Mantém RENDIMENTOS já lançados quando a importação de impostos viria zerada."""
+    """Mantém RENDIMENTOS já lançados quando a importação de impostos viria zerada.
+
+    Não preserva residual negativo (erro clássico IPVA sem eco no extrato).
+    """
     from .finance import clean_text
 
     valor = 0.0
     for row in existentes or []:
         if clean_text(row.get("categoria")).upper() == "RENDIMENTOS":
             valor += float(row.get("realizada") or 0)
-    if valor == 0:
+    # Negativo fantasma não deve sobreviver a reimportação de impostos.
+    if abs(valor) < 0.009 or valor < -0.009:
         return novas
     for row in novas:
         if clean_text(row.get("categoria")).upper() == "RENDIMENTOS":
@@ -1242,6 +1289,101 @@ def preservar_rendimentos(existentes: list[dict], novas: list[dict]) -> list[dic
                 row["realizada"] = valor
             break
     return novas
+
+
+def sincronizar_lancamentos_serie(
+    serie: dict,
+    *,
+    usuario: dict,
+    origem: str,
+    liberados: list[str],
+) -> dict:
+    """Grava/zera a linha RENDIMENTOS do livro conforme a série consolidada.
+
+    Sem isso, 'Atualizar cálculo' só redesenha a aba e o fluxo continua com
+    residual antigo (negativo / fantasma de CC omitido).
+    """
+    gravados = 0
+    zerados = 0
+    pendentes = 0
+    bloqueados = 0
+    detalhes: list[dict] = []
+
+    for linha in serie.get("linhas") or []:
+        if not linha.get("conferido"):
+            continue
+        data_ref = _as_date(linha.get("data"))
+        if data_ref is None:
+            continue
+
+        rendimento = linha.get("rendimento_total")
+        pendente = bool(linha.get("pendente"))
+        valor_alvo: Optional[float]
+        if (
+            pendente
+            or rendimento is None
+            or float(rendimento) < -0.009
+        ):
+            valor_alvo = 0.0
+            acao = "zerar"
+        else:
+            valor_alvo = round(float(rendimento), 2)
+            acao = "gravar"
+
+        # Só mexe se o livro divergir (evita histórico inútil).
+        atuais = []
+        try:
+            from . import repository
+
+            atuais = [
+                m
+                for m in repository.fetch_day(data_ref, "receita")
+                if clean_text(m.get("categoria")).upper() == "RENDIMENTOS"
+            ]
+        except Exception:
+            atuais = []
+        atual_val = round(
+            sum(float(m.get("realizada") or 0.0) for m in atuais),
+            2,
+        )
+        if abs(atual_val - float(valor_alvo)) < 0.02:
+            if acao == "zerar" and pendente:
+                pendentes += 1
+            continue
+
+        resultado = lancar_rendimento(
+            data_ref,
+            float(valor_alvo),
+            usuario=usuario,
+            origem=origem,
+            liberados=liberados,
+        )
+        item = {
+            "data": data_ref.isoformat(),
+            "acao": acao,
+            "valor": float(valor_alvo),
+            "anterior": atual_val,
+            "ok": bool(resultado.get("ok")),
+            "motivo": resultado.get("motivo") or linha.get("motivo"),
+        }
+        detalhes.append(item)
+        if not resultado.get("ok"):
+            bloqueados += 1
+            continue
+        if acao == "zerar":
+            zerados += 1
+            if pendente:
+                pendentes += 1
+        else:
+            gravados += 1
+
+    return {
+        "gravados": gravados,
+        "zerados": zerados,
+        "pendentes": pendentes,
+        "bloqueados": bloqueados,
+        "detalhes": detalhes,
+    }
 
 
 def lancar_rendimento(

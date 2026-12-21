@@ -267,3 +267,52 @@ def test_nao_inventa_cc_quando_saldo_bb_omite_cp():
     snap = extrair_snapshot_extrato(linhas)
     assert snap is not None
     assert float(snap["saldo_cc"]) == 0.0
+
+
+def test_saldo_atual_vira_cc_quando_sem_00000999():
+    """18–24/11: crédito parado na CC (SaldoAtual) entrava como rendimento fantasma."""
+    linhas = [
+        "SaldoAtual 1.061.858,80 C",
+        "Invest.Resgate Autom. 26.059.426,20 C",
+        "Saldo 27.121.285,00 C",
+        "Saldo de fundos de investimento",
+        "BB RF SD Diferenciado 26.059.426,20",
+        "BB RF CP Automatico 1.255.185,22",
+    ]
+    snap = extrair_snapshot_extrato(linhas)
+    assert snap is not None
+    assert snap["saldo_cc"] == 1061858.80
+    assert saldo_consolidado(snap) == round(1061858.80 + 26059426.20 + 1255185.22, 2)
+
+
+def test_cc_por_saldo_menos_auto_sem_saldo_atual():
+    linhas = [
+        "Invest.Resgate Autom. 26.059.426,20 C",
+        "Saldo 27.121.285,00 C",
+        "Saldo de fundos de investimento",
+        "BB RF SD Diferenciado 26.059.426,20",
+        "BB RF CP Automatico 1.255.185,22",
+    ]
+    snap = extrair_snapshot_extrato(linhas)
+    assert snap is not None
+    assert snap["saldo_cc"] == 1061858.80
+
+
+def test_credito_ja_na_cc_nao_infla_saldo_economico():
+    """Mesmo valor na CC e no livro → não soma R de novo (evita fantasma no sweep)."""
+    ant = _snap(date(2026, 11, 24), 1061858.80, 26059426.20, 1255185.22)
+    atu = _snap(date(2026, 11, 25), 0.0, 27158819.19, 1255671.04)
+    # Intervalo limpo 24→25 (sem repetir o crédito já estacionado na CC do dia 24).
+    calc = calcular_rendimento(ant, atu, creditos=0.0, despesas=0.0)
+    assert calc["rendimento_total"] == 38020.01
+    assert calc["pendente"] is False
+
+    # Se o livro repetir o crédito no dia do saldo flat com CC, não inflar SF_econ.
+    calc_flat = calcular_rendimento(
+        ant,
+        dict(ant, data=date(2026, 11, 24)),
+        creditos=1061858.80,
+        despesas=0.0,
+    )
+    assert calc_flat["ajuste_receita"] == 0.0
+    assert calc_flat["saldo_final"] == saldo_consolidado(ant)
