@@ -12,8 +12,8 @@ MODULE_NAME = "FUNDEB"
 MODULE_DESCRICAO = "Receitas, despesas e saldo diário do fundo."
 
 MODULE_TESOURO_NAME = "Tesouro"
-MODULE_TESOURO_DESCRICAO = "Controle e acompanhamento das contas do Tesouro."
-MODULE_TESOURO_PRONTO = False
+MODULE_TESOURO_DESCRICAO = "Fluxo diário das contas do Tesouro no BB (receitas, pagamentos, saldo e rendimento)."
+MODULE_TESOURO_PRONTO = True
 
 MODULE_EXTRATO_BB_NAME = "Extrato BB"
 MODULE_EXTRATO_BB_DESCRICAO = (

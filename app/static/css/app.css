@@ -3230,3 +3230,58 @@ html[data-tema="escuro"] .sgp-kpi--liq strong { color: #4ade80; }
   .sgp-cards { grid-template-columns: 1fr; }
   .sgp-filtros-grade > .campo { grid-column: span 2 !important; }
 }
+
+/* ==================== Módulo Tesouro ==================== */
+
+.tes-filtros > .campo:nth-child(2) { grid-column: span 4; }
+.tes-filtros > .campo:nth-child(3) { grid-column: span 3; }
+.tes-filtros > .bb-filtros-acoes { grid-column: span 3; }
+
+.tes-cards {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.tes-titulo {
+  margin: clamp(18px, 2.4vw, 26px) 0 10px;
+  font-size: 1rem;
+  color: var(--texto);
+  letter-spacing: -0.01em;
+}
+
+.tes-nota {
+  margin: 0 0 14px;
+  color: var(--texto-2);
+  font-size: 13.5px;
+}
+
+.tes-tabela-contas {
+  max-height: none;
+}
+
+.tes-tabela-contas td small {
+  color: var(--texto-3);
+  font-size: 11.5px;
+}
+
+.tes-total td {
+  font-weight: 700;
+  border-top: 2px solid var(--borda);
+  background: var(--superficie-2);
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .tes-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tes-filtros > .campo,
+  .tes-filtros > .campo:nth-child(2),
+  .tes-filtros > .campo:nth-child(3),
+  .tes-filtros > .bb-filtros-acoes { grid-column: span 3; }
+}
+
+@media (max-width: 760px) {
+  .tes-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tes-filtros > .campo,
+  .tes-filtros > .campo:nth-child(2),
+  .tes-filtros > .campo:nth-child(3),
+  .tes-filtros > .bb-filtros-acoes { grid-column: span 2; }
+}

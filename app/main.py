@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analytics, auth, backup, bb_extrato, exporters, historico, importers, previsao, rendimentos, repository, sgp
+from . import analytics, auth, backup, bb_extrato, exporters, historico, importers, previsao, rendimentos, repository, sgp, tesouro
 from .config import (
     APP_NAME,
     CATEGORIAS_DESPESA,
@@ -75,6 +75,8 @@ templates.env.globals["app_url"] = app_url
 @app.on_event("startup")
 def _startup() -> None:
     repository.init_db()
+    if MODULE_TESOURO_PRONTO:
+        tesouro.iniciar_captura_automatica()
 
 
 # ------------------------------------------------------------------
@@ -249,20 +251,18 @@ def pagina_sgp(request: Request):
 
 @app.get("/tesouro", response_class=HTMLResponse)
 def pagina_tesouro(request: Request):
-    if MODULE_TESOURO_PRONTO:
-        # Quando o módulo estiver pronto, esta rota passa a renderizar a tela real.
-        return RedirectResponse(url=app_url("/"), status_code=302)
-    return templates.TemplateResponse(
-        request,
-        "em_construcao.html",
-        {
-            "app_name": MODULE_TESOURO_NAME,
-            "portal_name": PORTAL_NAME,
-            "module_name": MODULE_TESOURO_NAME,
-            "module_descricao": MODULE_TESOURO_DESCRICAO,
-            "usuario": usuario_da_sessao(request),
-        },
-    )
+    contexto = {
+        "app_name": MODULE_TESOURO_NAME,
+        "portal_name": PORTAL_NAME,
+        "module_name": MODULE_TESOURO_NAME,
+        "module_descricao": MODULE_TESOURO_DESCRICAO,
+        "usuario": usuario_da_sessao(request),
+    }
+    if not MODULE_TESOURO_PRONTO:
+        return templates.TemplateResponse(request, "em_construcao.html", contexto)
+    contexto["dia_padrao"] = tesouro.dia_util_anterior(date.today()).isoformat()
+    contexto["hoje"] = date.today().isoformat()
+    return templates.TemplateResponse(request, "tesouro.html", contexto)
 
 
 @app.get("/usuarios", response_class=HTMLResponse)
@@ -1014,6 +1014,27 @@ def api_bb_extrato_detalhe(item_id: str):
     if not item:
         raise HTTPException(status_code=404, detail="Lançamento não encontrado.")
     return item
+
+
+# ------------------------------------------------------------------
+# API — Tesouro (contas do Tesouro no BB)
+# ------------------------------------------------------------------
+
+
+@app.get("/api/tesouro/dia")
+def api_tesouro_dia(data: Optional[str] = Query(None)):
+    dia = parse_date(data, tesouro.dia_util_anterior(date.today()))
+    return tesouro.consultar_dia(dia)
+
+
+@app.get("/api/tesouro/historico")
+def api_tesouro_historico(inicio: Optional[str] = Query(None), fim: Optional[str] = Query(None)):
+    hoje = date.today()
+    start = parse_date(inicio, hoje.replace(day=1))
+    end = parse_date(fim, hoje)
+    if start > end:
+        start, end = end, start
+    return tesouro.historico(start, end)
 
 
 # ------------------------------------------------------------------

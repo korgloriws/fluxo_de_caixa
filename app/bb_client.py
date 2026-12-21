@@ -364,10 +364,14 @@ def buscar_extrato(
     inicio: date | None,
     fim: date | None,
     conta_id: str | None = None,
+    contas: list[tuple[str, str]] | None = None,
     page_size: int = 50,
     max_paginas: int = 50,
 ) -> tuple[list[dict], dict]:
-    """Busca páginas do período. Cada item bruto ganha _agencia/_conta."""
+    """Busca páginas do período. Cada item bruto ganha _agencia/_conta.
+
+    `contas` (agencia, conta) ignora BB_CONTAS — usado pelo módulo Tesouro.
+    """
     ambiente, preset = _preset_ativo()
     # OAuth: cert opcional; extrato mTLS: cert obrigatório no host mtls.
     ssl_token = montar_ssl_context(exige_cert=False)
@@ -380,7 +384,10 @@ def buscar_extrato(
     )
 
     app_key = _obrigatorio("BB_APP_KEY")
-    contas = _filtrar_contas(conta_id)
+    if contas:
+        contas = [(_normalizar_numero(a), _normalizar_numero(c)) for a, c in contas]
+    else:
+        contas = _filtrar_contas(conta_id)
     di = data_para_bb(inicio)
     df = data_para_bb(fim)
 

@@ -69,12 +69,13 @@ def init_db() -> None:
         # Registros antigos gravados pelo pandas guardaram a string literal "<NA>".
         conn.execute("UPDATE movimentos SET categoria = '' WHERE categoria = '<NA>'")
 
-    from . import auth, historico, previsao, rendimentos
+    from . import auth, historico, previsao, rendimentos, tesouro
 
     auth.init_usuarios()
     historico.init_historico()
     previsao.init_previsoes()
     rendimentos.init_saldos_extrato()
+    tesouro.init_db()
 
 
 CAMPOS_DETALHE_DESPESA = ("op", "nap", "processo", "ug", "nome_credor")
