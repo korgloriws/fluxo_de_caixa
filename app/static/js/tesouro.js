@@ -201,9 +201,13 @@
 
   const STATUS_DIA = { aberto: 'Em aberto', fechado: 'Fechado', conferido: 'Conferido' };
 
+  function caixaTravada() {
+    return estado.dados?.status === 'conferido';
+  }
+
   function celulaManual(c, campo, rotulo) {
     const v = c.valores?.[campo];
-    if (estado.dados?.imutavel) return v ? fmt(v) : '—';
+    if (caixaTravada()) return v ? fmt(v) : '—';
     return campoManual(c, campo, rotulo);
   }
 
@@ -247,10 +251,15 @@
       const url = window.withRoot ? window.withRoot('/api/tesouro/manual') : '/api/tesouro/manual';
       const resp = await fetch(url, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(corpo),
       });
       const json = await resp.json().catch(() => ({}));
+      if (resp.status === 401) {
+        window.AuthUI?.abrirLogin?.();
+        throw new Error('Faça login para salvar os valores da Caixa.');
+      }
       if (!resp.ok) throw new Error(json.detail || `HTTP ${resp.status}`);
       const c = dados.contas.find((x) => x.conta === conta);
       Object.assign(c, {
@@ -789,9 +798,17 @@
       $('#tes-data').value = prox;
       carregarDiaExibicao();
     });
-    $('#tes-corpo-contas').addEventListener('change', (ev) => {
+    function aoSairCampoManual(ev) {
       const campo = ev.target.closest('[data-manual]');
       if (campo) salvarManual(campo.dataset.manual);
+    }
+    $('#tes-corpo-contas').addEventListener('change', aoSairCampoManual);
+    $('#tes-corpo-contas').addEventListener('focusout', (ev) => {
+      const campo = ev.target.closest('[data-manual]');
+      if (!campo) return;
+      const linha = ev.target.closest('[data-linha-manual]');
+      if (linha && ev.relatedTarget && linha.contains(ev.relatedTarget)) return;
+      salvarManual(campo.dataset.manual);
     });
     $('#tes-conta').addEventListener('change', renderLancamentos);
     $('#tes-categoria').addEventListener('change', renderLancamentos);

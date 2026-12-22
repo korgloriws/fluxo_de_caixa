@@ -288,6 +288,41 @@ def test_conta_caixa_sem_saldo_no_dia_repete_e_nao_rende(tmp_path, monkeypatch):
     assert linha["rendimento"] is None
 
 
+def test_caixa_pode_salvar_em_dia_fechado(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.repository.get_db_path", lambda: str(tmp_path / "t.db"))
+    dia = date(2026, 12, 18)
+    tesouro._gravar_dia(dia, ZERO, {}, {"73015": {"total": 1.0}}, datetime(2026, 12, 21, 9, 0), rank=1)
+    dados = {
+        "contas": [{"conta": "73015", "exibicao": "x", "nome": "BB", "totais": ZERO, "interna_liquida": 0.0}],
+        "lancamentos": [],
+        "resumo": tesouro.montar_resumo(dia),
+        "rendimento_contas": tesouro.rendimento_por_conta(dia, {}),
+    }
+    tesouro.fechar_dia(dia, dados, agora=datetime(2026, 12, 21, 20, 5))
+    caixa = "574432072"
+    tesouro.salvar_manual(dia, caixa, {"aplicado": "123.456,78"}, usuario="tes")
+    m = tesouro.manual_do_dia(dia)[caixa]
+    assert m["saldo"]["total"] == 123_456.78
+    reg = tesouro._ler_dia(dia)
+    resp = tesouro._resposta_do_snapshot(reg, dia, hoje=date(2026, 12, 22), agora=datetime(2026, 12, 22, 10, 0))
+    linha = next(c for c in resp["contas"] if c["conta"] == caixa)
+    assert linha["saldo"]["total"] == 123_456.78
+    assert resp["resumo"]["saldo_final"] is not None
+
+
+def test_caixa_nao_salva_em_dia_conferido(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.repository.get_db_path", lambda: str(tmp_path / "t.db"))
+    dia = date(2026, 12, 18)
+    tesouro._gravar_dia(dia, ZERO, {}, None, datetime(2026, 12, 18, 10, 0))
+    with connect() as conn:
+        conn.execute(
+            "UPDATE tesouro_dias SET status = ?, snapshot_json = ? WHERE data = ?",
+            (tesouro.STATUS_CONFERIDO, "{}", dia.isoformat()),
+        )
+    with pytest.raises(ValueError, match="conferido"):
+        tesouro.salvar_manual(dia, "574432072", {"aplicado": "1,00"})
+
+
 def test_so_contas_da_caixa_aceitam_digitacao(tmp_path, monkeypatch):
     monkeypatch.setattr("app.repository.get_db_path", lambda: str(tmp_path / "t.db"))
     with pytest.raises(ValueError):

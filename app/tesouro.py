@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
@@ -250,6 +251,11 @@ def dia_imutavel(dia: date) -> bool:
     return bool(reg and reg.get("status") in _STATUS_IMUTAVEL and reg.get("snapshot"))
 
 
+def dia_conferido(dia: date) -> bool:
+    reg = _ler_dia(dia)
+    return bool(reg and reg.get("status") == STATUS_CONFERIDO)
+
+
 def _snapshot_de_resposta(dados: dict) -> dict:
     return {
         "contas": dados.get("contas") or [],
@@ -277,9 +283,9 @@ def _resposta_do_snapshot(registro: dict, dia: date, *, hoje: date, agora: datet
     elif status == STATUS_FECHADO:
         avisos.append(
             f"Dia fechado às 20h em {registro.get('fechado_em', '')[:16].replace('T', ' ')}. "
-            "Após a última consulta do fechamento, os valores ficam congelados no banco local."
+            "Lançamentos do BB ficam congelados; as contas da Caixa ainda podem ser digitadas até conferir o dia."
         )
-    return {
+    dados = {
         "data": dia.isoformat(),
         "data_anterior": dia_util_anterior(dia).isoformat(),
         "modo": _modo(),
@@ -297,6 +303,108 @@ def _resposta_do_snapshot(registro: dict, dia: date, *, hoje: date, agora: datet
         "imutavel": True,
         "aviso": " ".join(avisos) if avisos else None,
     }
+    return _mesclar_caixa_na_resposta(dados, dia)
+
+
+def _totais_caixa_para_conta(m: dict) -> dict:
+    t = m.get("totais") or {}
+    return {
+        "receita": float(t.get("receita") or 0.0),
+        "deducao": float(t.get("deducao") or 0.0),
+        "estorno": 0.0,
+        "despesa": float(t.get("despesa") or 0.0),
+        "interna": 0.0,
+        "aplicacao": 0.0,
+    }
+
+
+def _mesclar_caixa_na_resposta(dados: dict, dia: date) -> dict:
+    """Atualiza contas da Caixa, resumo e rendimento com o que está em tesouro_manual."""
+    manual = manual_do_dia(dia)
+    contas: list[dict] = []
+    vistos: set[str] = set()
+    for c in dados.get("contas") or []:
+        if c.get("manual"):
+            vistos.add(c["conta"])
+            m = manual[c["conta"]]
+            totais = _totais_caixa_para_conta(m)
+            contas.append(
+                {
+                    **c,
+                    "manual": True,
+                    "valores": m["valores"],
+                    "saldo": m["saldo"],
+                    "totais": totais,
+                    "interna_liquida": 0.0,
+                    "atualizado_em": m.get("atualizado_em"),
+                    "atualizado_por": m.get("atualizado_por"),
+                }
+            )
+        else:
+            contas.append(c)
+    for conta in CONTAS_CAIXA:
+        if conta["conta"] in vistos:
+            continue
+        m = manual[conta["conta"]]
+        totais = _totais_caixa_para_conta(m)
+        contas.append(
+            {
+                **conta,
+                "manual": True,
+                "valores": m["valores"],
+                "saldo": m["saldo"],
+                "totais": totais,
+                "interna_liquida": 0.0,
+                "atualizado_em": m.get("atualizado_em"),
+                "atualizado_por": m.get("atualizado_por"),
+                "qtd_lancamentos": 0,
+            }
+        )
+    reg = _ler_dia(dia) or {}
+    por_conta = reg.get("movimentos") or {}
+    snap = reg.get("snapshot") or {}
+    if not por_conta and snap.get("por_conta"):
+        por_conta = snap["por_conta"]
+    dados = {**dados, "contas": contas}
+    caixa_digitada = any(m.get("atualizado_em") for m in manual.values())
+    if reg.get("saldos") or caixa_digitada:
+        dados["resumo"] = montar_resumo(dia, por_conta=por_conta)
+        dados["rendimento_contas"] = rendimento_por_conta(dia, por_conta)
+    return dados
+
+
+def _persistir_caixa_no_snapshot(dia: date) -> None:
+    reg = _ler_dia(dia)
+    if not reg or not reg.get("snapshot"):
+        return
+    por_conta = reg.get("movimentos") or {}
+    snap = json.loads(json.dumps(reg["snapshot"]))
+    manual = manual_do_dia(dia)
+    contas: list[dict] = []
+    for c in snap.get("contas") or []:
+        if c.get("manual"):
+            m = manual[c["conta"]]
+            totais = _totais_caixa_para_conta(m)
+            contas.append(
+                {
+                    **c,
+                    "valores": m["valores"],
+                    "saldo": m["saldo"],
+                    "totais": totais,
+                    "atualizado_em": m.get("atualizado_em"),
+                    "atualizado_por": m.get("atualizado_por"),
+                }
+            )
+        else:
+            contas.append(c)
+    snap["contas"] = contas
+    snap["resumo"] = montar_resumo(dia, por_conta=por_conta)
+    snap["rendimento_contas"] = rendimento_por_conta(dia, por_conta)
+    with connect() as conn:
+        conn.execute(
+            "UPDATE tesouro_dias SET snapshot_json = ? WHERE data = ?",
+            (json.dumps(snap, ensure_ascii=False), dia.isoformat()),
+        )
 
 
 def _congelar_dia(dia: date, dados: dict, *, status: str, agora: datetime, usuario: str = "") -> None:
@@ -482,19 +590,34 @@ def _num_ou_none(valor: Any) -> Optional[float]:
     return round(float(parse_number(valor)), 2)
 
 
+def _campo_manual_gravar(campo: str, bruto: Any, existente: Optional[sqlite3.Row]) -> Optional[float]:
+    """Campo vazio em saldo/aplicado mantém o que já estava gravado no dia."""
+    parsed = _num_ou_none(bruto)
+    if parsed is not None:
+        return parsed
+    if campo in ("saldo_cc", "aplicado") and existente is not None:
+        antigo = existente[campo]
+        return round(float(antigo), 2) if antigo is not None else None
+    return None
+
+
 def salvar_manual(dia: date, conta: str, valores: dict, *, usuario: str = "", agora: Optional[datetime] = None) -> dict:
     """Grava os valores digitados de uma conta da Caixa no dia (campo vazio = não informado)."""
-    if dia_imutavel(dia):
-        raise ValueError("Dia conferido ou fechado — não é possível alterar valores da Caixa.")
+    if dia_conferido(dia):
+        raise ValueError("Dia conferido — não é possível alterar valores da Caixa.")
     if conta not in {c["conta"] for c in CONTAS_CAIXA}:
         raise ValueError("Só as contas da Caixa aceitam valores digitados.")
     agora = agora or datetime.now()
-    linha = {campo: _num_ou_none(valores.get(campo)) for campo in CAMPOS_MANUAIS}
-    for campo, valor in linha.items():
-        if valor is not None and valor < 0 and campo != "saldo_cc":
-            raise ValueError(f"O campo {campo} não pode ser negativo.")
     init_db()
     with connect() as conn:
+        existente = conn.execute(
+            "SELECT * FROM tesouro_manual WHERE data = ? AND conta = ?",
+            (dia.isoformat(), conta),
+        ).fetchone()
+        linha = {campo: _campo_manual_gravar(campo, valores.get(campo), existente) for campo in CAMPOS_MANUAIS}
+        for campo, valor in linha.items():
+            if valor is not None and valor < 0 and campo != "saldo_cc":
+                raise ValueError(f"O campo {campo} não pode ser negativo.")
         conn.execute(
             """
             INSERT INTO tesouro_manual (data, conta, receita, deducao, despesa, saldo_cc, aplicado, atualizado_em, atualizado_por)
@@ -506,6 +629,7 @@ def salvar_manual(dia: date, conta: str, valores: dict, *, usuario: str = "", ag
             """,
             (dia.isoformat(), conta, *(linha[c] for c in CAMPOS_MANUAIS), agora.isoformat(timespec="seconds"), usuario),
         )
+    _persistir_caixa_no_snapshot(dia)
     return manual_do_dia(dia)[conta]
 
 
