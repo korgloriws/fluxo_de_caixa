@@ -3,6 +3,14 @@
 {% block titulo %}{{ module_name }} — {{ portal_name }}{% endblock %}
 
 {% block conteudo %}
+<div id="tes-carregando" class="tes-carregando" hidden>
+  <div class="tes-carregando-caixa" role="status" aria-live="polite">
+    <div class="tes-carregando-rodona" aria-hidden="true"></div>
+    <p class="tes-carregando-texto" id="tes-carregando-texto">Consultando…</p>
+    <p class="tes-carregando-tempo" id="tes-carregando-tempo">0,0 s</p>
+  </div>
+</div>
+
 <header class="topo">
   <div class="container">
     <div class="topo-linha">
@@ -44,6 +52,7 @@
 
     <nav class="abas" role="tablist">
       <button class="aba ativa" data-aba="dia" role="tab">Fluxo do dia</button>
+      <button class="aba" data-aba="rendimento" role="tab">Rendimento</button>
       <button class="aba" data-aba="historico" role="tab">Histórico</button>
       <button class="aba" data-aba="regras" role="tab">Regras de classificação</button>
     </nav>
@@ -81,6 +90,7 @@
   </div>
 
   <main class="container bb-extrato">
+    <div id="tes-aviso-fechamento" class="bb-aviso bb-aviso--info tes-aviso-fechamento" hidden></div>
     <div id="tes-aviso" class="bb-aviso" hidden></div>
 
     <div class="bb-cards tes-cards">
@@ -124,11 +134,10 @@
             <th class="num">Aplic./resgate</th>
             <th class="num">Saldo CC</th>
             <th class="num">Aplicado</th>
-            <th class="num">Saldo total</th>
           </tr>
         </thead>
         <tbody id="tes-corpo-contas">
-          <tr><td colspan="9" class="bb-vazio">Carregando…</td></tr>
+          <tr><td colspan="8" class="bb-vazio">Carregando…</td></tr>
         </tbody>
         <tfoot id="tes-rodape-contas"></tfoot>
       </table>
@@ -140,6 +149,7 @@
         <thead>
           <tr>
             <th>Data</th>
+            <th class="bb-col-hora">Hora</th>
             <th>Conta</th>
             <th>Classificação</th>
             <th class="num">Valor</th>
@@ -148,8 +158,82 @@
           </tr>
         </thead>
         <tbody id="tes-corpo-lanc">
-          <tr><td colspan="6" class="bb-vazio">Carregando…</td></tr>
+          <tr><td colspan="7" class="bb-vazio">Carregando…</td></tr>
         </tbody>
+      </table>
+    </div>
+  </main>
+</section>
+
+<section class="painel-aba" data-painel="rendimento">
+  <div class="filtros bb-filtros">
+    <div class="container">
+      <div class="bb-filtros-grade tes-filtros">
+        <div class="campo">
+          <label for="tes-rend-data">Dia</label>
+          <input type="date" id="tes-rend-data" class="entrada" value="{{ dia_padrao }}" max="{{ hoje }}">
+        </div>
+        <div class="campo">
+          <label for="tes-rend-conta">Conta</label>
+          <select id="tes-rend-conta" class="entrada">
+            <option value="">Todas as contas (Total Tesouro)</option>
+          </select>
+        </div>
+        <div class="campo"></div>
+        <div class="bb-filtros-acoes">
+          <button type="button" class="btn" id="tes-rend-anterior" title="Dia útil anterior">‹</button>
+          <button type="button" class="btn btn-primario" id="tes-rend-consultar">Consultar</button>
+          <button type="button" class="btn" id="tes-rend-proximo" title="Próximo dia útil">›</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <main class="container bb-extrato">
+    <div class="tes-rend-intro">
+      <h2 class="tes-titulo">Como o rendimento é calculado</h2>
+      <p>
+        O dinheiro das contas fica aplicado no fundo BB RF (Invest. Resgate Autom.). A valorização das cotas
+        <strong>não aparece como lançamento no extrato</strong>: ela só aparece no saldo. Por isso o rendimento
+        é o que o saldo da conta cresceu além do que os lançamentos explicam.
+      </p>
+      <p class="tes-formula">
+        Rendimento = Saldo final − Saldo anterior − (Receitas − Deduções + Estornos − Despesas ± Transferências internas)
+      </p>
+      <ul class="tes-rend-regras">
+        <li><strong>Saldo anterior e saldo final</strong> são o Saldo Disponível informado pelo banco (conta corrente + fundo), gravado na última consulta de cada dia. Não há cálculo de saldo.</li>
+        <li><strong>Aplicação/resgate</strong> não entram: só trocam dinheiro da conta corrente para o fundo dentro da mesma conta.</li>
+        <li><strong>Transferências internas</strong> entram por conta (ex.: o ICMS sai da 79.488-0 e entra na 73.015-7), mas se anulam no total do Tesouro.</li>
+        <li>Só é calculado quando os dois dias têm saldo consultado no próprio dia. Hoje o valor é parcial até a última consulta do dia.</li>
+      </ul>
+    </div>
+
+    <div id="tes-rend-aviso-fechamento" class="bb-aviso bb-aviso--info tes-aviso-fechamento" hidden></div>
+    <div id="tes-rend-aviso" class="bb-aviso" hidden></div>
+
+    <h2 class="tes-titulo" id="tes-rend-titulo">Passo a passo do dia</h2>
+    <div class="tes-passos" id="tes-rend-passos"></div>
+
+    <h2 class="tes-titulo">Quanto rendeu cada conta</h2>
+    <div class="tabela-envolucro bb-tabela-envolucro tes-tabela-contas">
+      <table class="tabela bb-tabela">
+        <thead>
+          <tr>
+            <th>Conta</th>
+            <th class="num">Saldo anterior</th>
+            <th class="num">Entradas líquidas</th>
+            <th class="num">Despesas</th>
+            <th class="num">Transf. internas</th>
+            <th class="num">Saldo só com lançamentos</th>
+            <th class="num">Saldo final</th>
+            <th class="num">Rendimento</th>
+            <th class="num">% no dia</th>
+          </tr>
+        </thead>
+        <tbody id="tes-corpo-rend">
+          <tr><td colspan="9" class="bb-vazio">Escolha o dia e clique em Consultar.</td></tr>
+        </tbody>
+        <tfoot id="tes-rodape-rend"></tfoot>
       </table>
     </div>
   </main>
@@ -175,8 +259,8 @@
   </div>
   <main class="container bb-extrato">
     <p class="tes-nota">
-      Só aparecem os dias já consultados. O saldo de fechamento mais confiável é o consultado
-      no dia útil seguinte (antes das movimentações do dia).
+      Às 20h a última consulta do dia é gravada e o dia é fechado no banco local. Depois do fechamento,
+      novas consultas à API não alteram mais aquele dia.
     </p>
     <div class="tabela-envolucro bb-tabela-envolucro">
       <table class="tabela bb-tabela">
@@ -188,12 +272,13 @@
             <th class="num">Despesas</th>
             <th class="num">Saldo final</th>
             <th class="num">Rendimento</th>
+            <th>Dia</th>
             <th>Situação</th>
             <th class="bb-col-acao"></th>
           </tr>
         </thead>
         <tbody id="tes-corpo-hist">
-          <tr><td colspan="8" class="bb-vazio">Carregando…</td></tr>
+          <tr><td colspan="9" class="bb-vazio">Carregando…</td></tr>
         </tbody>
         <tfoot id="tes-rodape-hist"></tfoot>
       </table>
@@ -214,13 +299,44 @@
       <article class="bb-glossa-item"><h3>Despesa</h3><p>Pagamentos a fornecedores, TED, boletos, impostos e transferências para contas fora do Tesouro (ex.: FUNDEB, fundos municipais).</p></article>
       <article class="bb-glossa-item"><h3>Transferência entre contas do Tesouro</h3><p>Ex.: ICMS da 79.488-0 para a centralizadora 73.015-7. Sai de uma e entra na outra; não conta.</p></article>
       <article class="bb-glossa-item"><h3>Aplicação/resgate</h3><p>BB RF Sim SD, BB RF CP Automático, resgate automático. O dinheiro só muda da conta corrente para o fundo; não conta.</p></article>
-      <article class="bb-glossa-item"><h3>Saldo do dia</h3><p>Saldo da conta corrente no fim do dia + Invest. Resgate Autom. A API só informa o aplicado atual: o sistema grava na consulta e desfaz as aplicações/resgates posteriores.</p></article>
-      <article class="bb-glossa-item"><h3>Rendimento</h3><p>Saldo final − saldo do dia útil anterior − (receitas − deduções + estornos − despesas).</p></article>
+      <article class="bb-glossa-item"><h3>Saldo do dia</h3><p>Saldo Disponível informado pelo banco (conta corrente + Invest. Resgate Autom.), sem cálculo. A API só informa o saldo de agora: o sistema grava nas consultas do próprio dia (automática de 30 em 30 min, das 7h às 20h) e a última vale como fechamento. Dia sem consulta repete o último saldo conhecido.</p></article>
+      <article class="bb-glossa-item"><h3>Rendimento</h3><p>Saldo final − saldo do dia útil anterior − (receitas − deduções + estornos − despesas). Detalhe por conta na aba Rendimento.</p></article>
     </div>
   </main>
 </section>
+
+<div class="modal-fundo" id="tes-modal-reconsulta">
+  <div class="modal" role="dialog" aria-labelledby="tes-modal-reconsulta-titulo" aria-busy="false" id="tes-modal-reconsulta-painel">
+    <div class="modal-cabecalho" id="tes-modal-reconsulta-titulo">Reconsultar API do BB</div>
+    <div id="tes-modal-reconsulta-conteudo">
+      <div class="modal-corpo">
+        <p class="tes-modal-texto">
+          O dia <strong id="tes-modal-reconsulta-dia">—</strong> está fechado ou é anterior ao corrente.
+          Uma nova consulta à API pode <strong>alterar lançamentos, totais e o histórico gravado</strong> desse dia
+          (o saldo final exibido continua sendo o que foi gravado na época, quando houver).
+        </p>
+        <div class="campo">
+          <label for="tes-modal-senha">Sua senha (usuário logado)</label>
+          <input type="password" id="tes-modal-senha" class="entrada" autocomplete="current-password">
+        </div>
+      </div>
+      <div class="modal-rodape">
+        <button type="button" class="btn" id="tes-modal-reconsulta-cancelar">Cancelar</button>
+        <button type="button" class="btn btn-primario" id="tes-modal-reconsulta-confirmar">Consultar API</button>
+      </div>
+    </div>
+    <div class="tes-modal-reconsulta-carregando" id="tes-modal-reconsulta-carregando" hidden>
+      <div class="tes-carregando-caixa tes-carregando-caixa--modal" role="status" aria-live="polite">
+        <div class="tes-carregando-rodona" aria-hidden="true"></div>
+        <p class="tes-carregando-texto" id="tes-modal-reconsulta-loading-texto">Consultando as 9 contas na API do BB…</p>
+        <p class="tes-carregando-tempo" id="tes-modal-reconsulta-loading-tempo">0,0 s</p>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ root_path }}/static/js/tesouro.js?v=1"></script>
+<script src="{{ root_path }}/static/js/auth-ui.js?v=3"></script>
+<script src="{{ root_path }}/static/js/tesouro.js?v=16"></script>
 {% endblock %}

@@ -1027,6 +1027,70 @@ def api_tesouro_dia(data: Optional[str] = Query(None)):
     return tesouro.consultar_dia(dia)
 
 
+@app.post("/api/tesouro/dia/reconsultar")
+async def api_tesouro_dia_reconsultar(request: Request):
+    """Consulta a API do BB em dia anterior ou já fechado (exige senha do usuário logado)."""
+    usuario = exige_login(request)
+    corpo = await request.json()
+    if not corpo.get("data"):
+        raise HTTPException(status_code=400, detail="Informe a data.")
+    senha = str(corpo.get("senha") or "")
+    if not auth.confirmar_senha(usuario["id"], senha):
+        raise HTTPException(status_code=403, detail="Senha incorreta.")
+    dia = parse_date(str(corpo["data"]))
+    hoje = date.today()
+    if dia == hoje and not tesouro.dia_imutavel(dia):
+        return tesouro.consultar_dia(dia)
+    try:
+        return tesouro.reconsultar_dia(dia, hoje=hoje)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tesouro/conferir")
+async def api_tesouro_conferir(request: Request):
+    """Congela o dia no SQLite (última consulta) e trava alterações futuras."""
+    usuario = exige_login(request)
+    corpo = await request.json()
+    if not corpo.get("data"):
+        raise HTTPException(status_code=400, detail="Informe a data.")
+    dia = parse_date(str(corpo["data"]))
+    try:
+        return tesouro.conferir_dia(dia, usuario=usuario.get("login", ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tesouro/manual")
+async def api_tesouro_manual(request: Request):
+    """Valores digitados das contas da Caixa (sem API) para um dia."""
+    usuario = exige_login(request)
+    corpo = await request.json()
+    if not corpo.get("data"):
+        raise HTTPException(status_code=400, detail="Informe a data.")
+    dia = parse_date(str(corpo["data"]))
+    if dia > date.today():
+        raise HTTPException(status_code=400, detail="Não é possível lançar valores em data futura.")
+    try:
+        conta = tesouro.salvar_manual(dia, str(corpo.get("conta") or ""), corpo, usuario=usuario.get("login", ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    reg = tesouro._ler_dia(dia) or {}
+    por_conta = reg.get("movimentos") or {}
+    totais_mov = tesouro._totais_de_por_conta(por_conta) if por_conta else None
+    return {
+        "conta": conta,
+        "resumo": tesouro.montar_resumo(dia, totais_api=totais_mov, por_conta=por_conta),
+        "rendimento_contas": tesouro.rendimento_por_conta(dia, por_conta),
+    }
+
+
+@app.get("/api/tesouro/rendimento")
+def api_tesouro_rendimento(data: Optional[str] = Query(None)):
+    dia = parse_date(data, tesouro.dia_util_anterior(date.today()))
+    return tesouro.consultar_rendimento(dia)
+
+
 @app.get("/api/tesouro/historico")
 def api_tesouro_historico(inicio: Optional[str] = Query(None), fim: Optional[str] = Query(None)):
     hoje = date.today()

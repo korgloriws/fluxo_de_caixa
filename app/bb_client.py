@@ -213,17 +213,30 @@ def obter_token(*, ssl_context: ssl.SSLContext | None, token_url: str, scope: st
     corpo = urllib.parse.urlencode(
         {"grant_type": "client_credentials", "scope": scope}
     ).encode("utf-8")
-    status, dados = _http_json(
-        "POST",
-        token_url,
-        headers={
-            "Authorization": f"Basic {basic}",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-        },
-        body=corpo,
-        ssl_context=ssl_context,
-    )
+    status, dados = 0, None
+    for tentativa in range(TENTATIVAS_API):
+        if tentativa:
+            time.sleep(ESPERA_BASE_API * 2 ** (tentativa - 1))
+        try:
+            status, dados = _http_json(
+                "POST",
+                token_url,
+                headers={
+                    "Authorization": f"Basic {basic}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                body=corpo,
+                ssl_context=ssl_context,
+            )
+        except BbClientError:
+            if tentativa == TENTATIVAS_API - 1:
+                raise
+            continue
+        if status not in STATUS_TRANSITORIOS:
+            break
+    if isinstance(dados, str):
+        dados = dados[:200]
     if status != 200 or not isinstance(dados, dict) or not dados.get("access_token"):
         detalhe = dados
         if isinstance(dados, dict):
@@ -313,6 +326,12 @@ def _preset_ativo() -> tuple[str, dict[str, Any]]:
     return ambiente, base
 
 
+# O gateway do BB (openresty) devolve 502/503/504 de forma intermitente.
+STATUS_TRANSITORIOS = {429, 502, 503, 504}
+TENTATIVAS_API = 4
+ESPERA_BASE_API = 1.5  # segundos; dobra a cada nova tentativa (1,5 · 3 · 6)
+
+
 @dataclass
 class ExtratoPagina:
     status: int
@@ -348,14 +367,30 @@ def consultar_pagina(
     if data_fim:
         query["dataFimSolicitacao"] = data_fim
     url = f"{url_base}?{urllib.parse.urlencode(query)}"
-    status, dados = _http_json(
-        "GET",
-        url,
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-        ssl_context=ssl_context,
-    )
+    status, dados = 0, None
+    for tentativa in range(TENTATIVAS_API):
+        if tentativa:
+            time.sleep(ESPERA_BASE_API * 2 ** (tentativa - 1))
+        try:
+            status, dados = _http_json(
+                "GET",
+                url,
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                ssl_context=ssl_context,
+            )
+        except BbClientError:
+            if tentativa == TENTATIVAS_API - 1:
+                raise
+            continue
+        if status not in STATUS_TRANSITORIOS:
+            break
+    if status in STATUS_TRANSITORIOS:
+        raise BbClientError(
+            f"API do Banco do Brasil instável (HTTP {status} no gateway) mesmo após "
+            f"{TENTATIVAS_API} tentativas, conta {agencia}/{conta}. Tente de novo em alguns minutos."
+        )
     if not isinstance(dados, dict):
-        raise BbClientError(f"Resposta inesperada da API (HTTP {status}): {dados!r}")
+        raise BbClientError(f"Resposta inesperada da API (HTTP {status}): {str(dados)[:200]!r}")
     return ExtratoPagina(status=status, dados=dados, url=url, agencia=agencia, conta=conta)
 
 
